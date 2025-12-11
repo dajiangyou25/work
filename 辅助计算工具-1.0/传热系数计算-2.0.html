@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>传热系数计算器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#165DFF',
+                        secondary: '#36CFC9',
+                        accent: '#722ED1',
+                        neutral: '#F5F7FA',
+                        'neutral-dark': '#1D2129',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .card-shadow {
+                box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+            }
+            .input-focus {
+                @apply focus:ring-2 focus:ring-primary/50 focus:border-primary;
+            }
+            .transition-all-300 {
+                transition: all 300ms ease-in-out;
+            }
+            .input-disabled {
+                @apply bg-gray-50 text-gray-600 cursor-not-allowed;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 font-sans text-neutral-dark">
+    <!-- 顶部导航 -->
+    <header class="bg-white shadow-sm sticky top-0 z-10">
+        <div class="container mx-auto px-4 py-4 flex justify-between items-center">
+            <div class="flex items-center space-x-2">
+                <i class="fa fa-fire text-primary text-2xl"></i>
+                <h1 class="text-xl md:text-2xl font-bold text-primary">传热系数计算器</h1>
+            </div>
+        </div>
+    </header>
+
+    <main class="container mx-auto px-4 py-8">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- 输入表单 -->
+            <div class="lg:col-span-1">
+                <div class="bg-white rounded-xl p-6 card-shadow h-full">
+                    <h2 class="text-lg font-semibold mb-6 flex items-center">
+                        <i class="fa fa-calculator text-primary mr-2"></i>参数输入
+                    </h2>
+
+                    <form id="calculatorForm" class="space-y-5">
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="solvent">
+                                溶剂名称 <span class="text-red-500">*</span>
+                            </label>
+                            <select id="solvent" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                                <option value="">请选择溶剂</option>
+                                <option value="water">水</option>
+                                <option value="ethanol">乙醇</option>
+                                <option value="toluene">甲苯</option>
+                                <option value="thf">四氢呋喃</option>
+                                <option value="sulfuricAcid">硫酸</option>
+                                <option value="custom">自定义溶剂</option>
+                            </select>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="flowRate">
+                                流量 (mL/min) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="flowRate" min="0" step="0.1" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="innerDiameter">
+                                内径 (m) <span class="text-red-500">*</span>
+                            </label>
+                            <select id="innerDiameter" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                                <option value="0.001">1 mm（PFA管道）</option>
+                                <option value="0.002">2 mm（SS管道）</option>
+                                <option value="0.004">4 mm</option>
+                                <option value="0.006">6 mm</option>
+                            </select>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="pipeLength">
+                                管长 (m) <span class="text-red-500">*</span>
+                            </label>
+                            <select id="pipeLength" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                                <option value="0.8">0.8 m</option>
+                                <option value="3">3 m</option>
+                            </select>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="density">
+                                密度 (kg/m³) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="density" min="0" step="0.1" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="viscosity">
+                                黏度 (Pa·s) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="viscosity" min="0" step="0.00001" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="specificHeat">
+                                比热 (J/(Kg·K)) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="specificHeat" min="0" step="1" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="thermalConductivity">
+                                溶剂导热系数 (W/(m·K)) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="thermalConductivity" min="0" step="0.001" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="space-y-2">
+                            <label class="block text-sm font-medium text-gray-700" for="targetViscosity">
+                                目标温度粘度 (Pa·s) <span class="text-red-500">*</span>
+                            </label>
+                            <input type="number" id="targetViscosity" min="0" step="0.00001" class="w-full px-4 py-2 border border-gray-300 rounded-lg input-focus transition-all-300" required>
+                        </div>
+
+                        <div class="pt-4">
+                            <button type="submit" class="w-full bg-primary hover:bg-primary/90 text-white font-medium py-3 px-4 rounded-lg transition-all-300 flex items-center justify-center">
+                                <i class="fa fa-calculator mr-2"></i> 计算传热系数
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- 结果展示 -->
+            <div class="lg:col-span-2">
+                <div class="bg-white rounded-xl p-6 card-shadow mb-8">
+                    <h2 class="text-lg font-semibold mb-6 flex items-center">
+                        <i class="fa fa-bar-chart text-primary mr-2"></i>计算结果
+                    </h2>
+
+                    <div id="resultContainer" class="opacity-50">
+                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                            <!-- Re结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">雷诺数 (Re)</div>
+                                <div class="text-3xl font-bold text-primary" id="reResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">流动状态判定: <span id="flowType">-</span></div>
+                            </div>
+
+                            <!-- Pr结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">普朗特数 (Pr)</div>
+                                <div class="text-3xl font-bold text-primary" id="prResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">流体热扩散特性参数</div>
+                            </div>
+
+                            <!-- 层流传热系数结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">层流传热系数</div>
+                                <div class="text-3xl font-bold text-primary" id="laminarResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">单位: W/(m²·K)</div>
+                            </div>
+
+                            <!-- PFA传热系数结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">PFA传热系数</div>
+                                <div class="text-3xl font-bold text-accent" id="pfaResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">单位: W/(m²·K)</div>
+                            </div>
+
+                            <!-- SS传热系数结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">不锈钢(SS)传热系数</div>
+                                <div class="text-3xl font-bold text-secondary" id="ssResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">单位: W/(m²·K)</div>
+                            </div>
+
+                            <!-- 流速结果卡片 -->
+                            <div class="bg-neutral rounded-lg p-5 border border-gray-100">
+                                <div class="text-sm text-gray-500 mb-1">流速</div>
+                                <div class="text-3xl font-bold text-primary" id="flowVelocityResult">-</div>
+                                <div class="text-xs text-gray-400 mt-2">单位: m/s</div>
+                            </div>
+                        </div>
+
+                        <!-- 结果图表 -->
+                        <div class="mt-8 h-64">
+                            <canvas id="resultsChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 参考数据表格 -->
+                <div class="bg-white rounded-xl p-6 card-shadow">
+                    <h2 class="text-lg font-semibold mb-6 flex items-center">
+                        <i class="fa fa-table text-primary mr-2"></i>参考数据
+                    </h2>
+
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-neutral">
+                                <tr>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        溶剂/管道
+                                    </th>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        内径(m)
+                                    </th>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        管长(m)
+                                    </th>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        密度(kg/m³)
+                                    </th>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        黏度(Pa·s)
+                                    </th>
+                                    <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                        导热系数(W/(m·K))
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-white divide-y divide-gray-200">
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">水</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001/0.002/0.004/0.006</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.8/3</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">998</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001002</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.599</td>
+                                </tr>
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">乙醇</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001/0.002/0.004/0.006</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.8/3</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">798</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.0012</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.171</td>
+                                </tr>
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">甲苯</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001/0.002/0.004/0.006</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.8/3</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">867</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.00059</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.133</td>
+                                </tr>
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">四氢呋喃</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001/0.002/0.004/0.006</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.8/3</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">889</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.00055</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.165</td>
+                                </tr>
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">硫酸</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.001/0.002/0.004/0.006</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.8/3</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">1836</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.0254</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">0.35</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    
+                    <!-- 介绍卡片 -->
+                    <div class="bg-white rounded-xl p-6 mt-8 card-shadow">
+                        <h2 class="text-lg font-semibold mb-3 flex items-center">
+                            <i class="fa fa-info-circle text-primary mr-2"></i>计算公式
+                        </h2>
+
+                        <div class="text-sm text-gray-500 bg-neutral p-4 rounded-lg">
+                            <ul class="list-disc list-inside space-y-1">
+                                <li>Re = 流速 × 内径 × 密度 ÷ 黏度</li>
+                                <li>Pr = 比热 × 黏度 ÷ 导热系数</li>
+                                <li>层流传热系数 = 1.86 × (导热系数/内径) × (Re×Pr×内径/管长)^0.3333</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <footer class="bg-white border-t border-gray-200 mt-12">
+        <div class="container mx-auto px-4 py-6">
+            <div class="text-center text-sm text-gray-500">
+                <p>传热系数计算器 </p>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        // 溶剂数据
+        const solventData = {
+            water: {
+                density: 998,
+                viscosity: 0.001002,
+                specificHeat: 4180,
+                thermalConductivity: 0.599,
+                targetViscosity: 0.001002
+            },
+            ethanol: {
+                density: 798,
+                viscosity: 0.0012,
+                specificHeat: 2440,
+                thermalConductivity: 0.171,
+                targetViscosity: 0.0012
+            },
+            toluene: {
+                density: 867,
+                viscosity: 0.00059,
+                specificHeat: 1670,
+                thermalConductivity: 0.133,
+                targetViscosity: 0.00059
+            },
+            thf: {
+                density: 889,
+                viscosity: 0.00055,
+                specificHeat: 1680,
+                thermalConductivity: 0.165,
+                targetViscosity: 0.00055
+            },
+            sulfuricAcid: {
+                density: 1836,
+                viscosity: 0.0254,
+                specificHeat: 1340,
+                thermalConductivity: 0.35,
+                targetViscosity: 0.0254
+            }
+        };
+
+        // 常量定义
+        const SS_THERMAL_CONDUCTIVITY = 17; // 不锈钢导热系数 W/(m·K)
+        const PFA_THERMAL_CONDUCTIVITY = 0.2419; // PFA导热系数 W/(m·K)
+
+        // DOM元素
+        const solventSelect = document.getElementById('solvent');
+        const flowRateInput = document.getElementById('flowRate');
+        const innerDiameterSelect = document.getElementById('innerDiameter');
+        const pipeLengthSelect = document.getElementById('pipeLength');
+        const densityInput = document.getElementById('density');
+        const viscosityInput = document.getElementById('viscosity');
+        const specificHeatInput = document.getElementById('specificHeat');
+        const thermalConductivityInput = document.getElementById('thermalConductivity');
+        const targetViscosityInput = document.getElementById('targetViscosity');
+        const calculatorForm = document.getElementById('calculatorForm');
+
+        // 结果元素
+        const reResultElement = document.getElementById('reResult');
+        const prResultElement = document.getElementById('prResult');
+        const laminarResultElement = document.getElementById('laminarResult');
+        const pfaResultElement = document.getElementById('pfaResult');
+        const ssResultElement = document.getElementById('ssResult');
+        const flowVelocityResultElement = document.getElementById('flowVelocityResult');
+        const flowTypeElement = document.getElementById('flowType');
+        const resultContainer = document.getElementById('resultContainer');
+
+        // 图表变量
+        let resultsChart = null;
+
+        // 当选择溶剂时自动填充相关参数
+        solventSelect.addEventListener('change', function() {
+            const selectedSolvent = this.value;
+
+            // 禁用或启用输入框
+            const inputs = [densityInput, viscosityInput, specificHeatInput,
+                           thermalConductivityInput, targetViscosityInput];
+
+            if (selectedSolvent && selectedSolvent !== 'custom') {
+                // 填充预设数据并禁用输入
+                const data = solventData[selectedSolvent];
+                densityInput.value = data.density;
+                viscosityInput.value = data.viscosity;
+                specificHeatInput.value = data.specificHeat;
+                thermalConductivityInput.value = data.thermalConductivity;
+                targetViscosityInput.value = data.targetViscosity;
+
+                inputs.forEach(input => input.disabled = true);
+            } else {
+                // 启用输入框，清空预设值
+                if (selectedSolvent === 'custom') {
+                    inputs.forEach(input => {
+                        input.disabled = false;
+                        input.value = '';
+                    });
+                } else {
+                    inputs.forEach(input => {
+                        input.disabled = false;
+                        input.value = '';
+                    });
+                }
+            }
+        });
+
+        // 表单提交处理
+        calculatorForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            calculateHeatTransferCoefficients();
+        });
+
+        // 计算传热系数
+        function calculateHeatTransferCoefficients() {
+            // 获取输入值
+            const flowRate = parseFloat(flowRateInput.value); // mL/min
+            const innerDiameter = parseFloat(innerDiameterSelect.value); // m
+            const pipeLength = parseFloat(pipeLengthSelect.value); // m
+            const density = parseFloat(densityInput.value); // kg/m³
+            const viscosity = parseFloat(viscosityInput.value); // Pa·s
+            const specificHeat = parseFloat(specificHeatInput.value); // J/(Kg·K)
+            const thermalConductivity = parseFloat(thermalConductivityInput.value); // W/(m·K)
+            const targetViscosity = parseFloat(targetViscosityInput.value); // Pa·s
+
+            // 验证输入
+            if (isNaN(flowRate) || isNaN(innerDiameter) || isNaN(pipeLength) ||
+                isNaN(density) || isNaN(viscosity) || isNaN(specificHeat) ||
+                isNaN(thermalConductivity) || isNaN(targetViscosity)) {
+                alert('请输入有效的数值');
+                return;
+            }
+
+            // 计算流速 (m/s)
+            // 流量转换: mL/min -> m³/s: 1 mL/min = 1e-6 m³/min = 1e-6/60 m³/s
+            const flowRateM3PerSecond = flowRate * 1e-6 / 60;
+            // 管道横截面积: A = π * (d/2)²
+            const crossSectionArea = Math.PI * Math.pow(innerDiameter / 2, 2);
+            // 流速: v = Q/A
+            const flowVelocity = flowRateM3PerSecond / crossSectionArea;
+
+            // 计算雷诺数 (Re)
+            // Re = (流速 × 内径 × 密度) / 黏度
+            const re = (flowVelocity * innerDiameter * density) / viscosity;
+
+            // 计算普朗特数 (Pr)
+            // Pr = (比热 × 黏度) / 导热系数
+            const pr = (specificHeat * viscosity) / thermalConductivity;
+
+            // 计算层流传热系数
+            // 层流传热系数 = 1.86 × (导热系数/内径) × (Re×Pr×内径/管长)^0.3333
+            const rePrDl = re * pr * innerDiameter / pipeLength;
+            const laminarHeatTransfer = 1.86 * (thermalConductivity / innerDiameter) * Math.pow(rePrDl, 0.3333);
+
+            // 计算通用项 (H3*I3*C3/D3) 对应 Re*Pr*(内径/管长)
+            const commonTerm = re * pr * (innerDiameter / pipeLength);
+
+            // 计算PFA和SS传热系数
+            let pfaHeatTransfer = 0;
+            let ssHeatTransfer = 0;
+
+            // 根据不同内径和管长计算传热系数
+            if (innerDiameter === 0.001) { // 1mm PFA管道
+                if (pipeLength === 3) {
+                    // 3m管长的PFA 1mm管道拟合公式
+                    // 基于数据点：3→258, 5→263, 10→321, 20→374
+                    pfaHeatTransfer = 6.5 * flowRate + 238;
+                    ssHeatTransfer = null; // 1mm不是SS管道
+                } else { // 0.8m管长
+                    pfaHeatTransfer = 0.34804 * (0.52 * thermalConductivity + 2.22 * PFA_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.216);
+                    ssHeatTransfer = null; // 1mm不是SS管道
+                }
+            } else if (innerDiameter === 0.002) { // 2mm SS管道
+                if (pipeLength === 3) {
+                    // 3m管长的SS 2mm管道拟合公式
+                    // 基于数据点：3→211, 5→249, 20→488
+                    ssHeatTransfer = 10 * flowRate + 180;
+                    pfaHeatTransfer = null; // 2mm不是PFA管道
+                } else { // 0.8m管长
+                    ssHeatTransfer = 0.46817 * (1.84 * thermalConductivity + 0.05 * SS_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.335);
+                    pfaHeatTransfer = null; // 2mm不是PFA管道
+                }
+            } else if (innerDiameter === 0.004) { // 4mm管道
+                if (pipeLength === 3) {
+                    // 3m管长的4mm管道计算公式
+                    pfaHeatTransfer = 0.38804 * (0.58 * thermalConductivity + 2.15 * PFA_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.206);
+                    ssHeatTransfer = 0.49817 * (1.89 * thermalConductivity + 0.045 * SS_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.330);
+                } else { // 0.8m管长
+                    // 原有0.8m管长的4mm管道计算公式
+                    pfaHeatTransfer = 0.44804 * (0.62 * thermalConductivity + 2.12 * PFA_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.196);
+                    ssHeatTransfer = 0.56817 * (1.94 * thermalConductivity + 0.04 * SS_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.325);
+                }
+            } else if (innerDiameter === 0.006) { // 6mm管道
+                if (pipeLength === 3) {
+                    // 3m管长的6mm管道计算公式
+                    pfaHeatTransfer = 0.15826 * (3.96 * thermalConductivity + 2.43 * PFA_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.333);
+                    ssHeatTransfer = 0.00657 * (-5.58 * thermalConductivity + 5.28 * SS_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.327);
+                } else { // 0.8m管长
+                    // 原有0.8m管长的6mm管道计算公式
+                    pfaHeatTransfer = 0.17826 * (4.06 * thermalConductivity + 2.53 * PFA_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.323);
+                    ssHeatTransfer = 0.00717 * (-5.68 * thermalConductivity + 5.38 * SS_THERMAL_CONDUCTIVITY) / innerDiameter * Math.pow(commonTerm, 0.317);
+                }
+            }
+
+            // 确定流动状态
+            let flowType = "层流";
+            if (re > 4000) {
+                flowType = "湍流";
+            } else if (re > 2000) {
+                flowType = "过渡流";
+            }
+
+            // 显示结果
+            reResultElement.textContent = re.toFixed(2);
+            prResultElement.textContent = pr.toFixed(2);
+            laminarResultElement.textContent = laminarHeatTransfer.toFixed(2);
+            
+            // 根据管道类型显示对应结果
+            pfaResultElement.textContent = pfaHeatTransfer !== null ? pfaHeatTransfer.toFixed(2) : "-";
+            ssResultElement.textContent = ssHeatTransfer !== null ? ssHeatTransfer.toFixed(2) : "-";
+            
+            flowVelocityResultElement.textContent = flowVelocity.toFixed(6);
+            flowTypeElement.textContent = flowType;
+
+            // 激活结果区域
+            resultContainer.classList.remove('opacity-50');
+
+            // 更新图表
+            updateChart(laminarHeatTransfer, pfaHeatTransfer, ssHeatTransfer);
+        }
+
+        // 更新结果图表
+        function updateChart(laminar, pfa, ss) {
+            const ctx = document.getElementById('resultsChart').getContext('2d');
+
+            // 准备图表数据，过滤空值
+            const labels = ['层流传热系数'];
+            const data = [laminar];
+            
+            if (pfa !== null) {
+                labels.push('PFA传热系数');
+                data.push(pfa);
+            }
+            
+            if (ss !== null) {
+                labels.push('不锈钢传热系数');
+                data.push(ss);
+            }
+
+            // 如果图表已存在，销毁它
+            if (resultsChart) {
+                resultsChart.destroy();
+            }
+
+            // 创建新图表
+            resultsChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '传热系数 (W/(m²·K))',
+                        data: data,
+                        backgroundColor: [
+                            'rgba(22, 93, 255, 0.7)',
+                            'rgba(114, 46, 209, 0.7)',
+                            'rgba(54, 207, 201, 0.7)'
+                        ],
+                        borderColor: [
+                            'rgba(22, 93, 255, 1)',
+                            'rgba(114, 46, 209, 1)',
+                            'rgba(54, 207, 201, 1)'
+                        ],
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            title: {
+                                display: true,
+                                text: '传热系数 (W/(m²·K))'
+                            }
+                        }
+                    },
+                    plugins: {
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `值: ${context.raw.toFixed(2)} W/(m²·K)`;
+                                }
+                            }
+                        },
+                        title: {
+                            display: true,
+                            text: `传热系数对比 (管长: ${pipeLengthSelect.value}m)`
+                        }
+                    }
+                }
+            });
+        }
+
+        // 页面加载时初始化
+        window.addEventListener('load', function() {
+            // 初始禁用自定义参数输入框
+            [densityInput, viscosityInput, specificHeatInput,
+             thermalConductivityInput, targetViscosityInput].forEach(input => {
+                input.disabled = true;
+            });
+        });
+    </script>
+</body>
+</html>

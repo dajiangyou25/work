@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">  <!-- 修改为中文语言 -->
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
+    <title>反应器温度分布分析</title>
+    <style>
+        /* 自定义样式 */
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        .card {
+            background-color: #ffffff;
+            border-radius: 0.5rem;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            transition: all 0.3s ease;
+        }
+
+        .card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+
+        .table th,
+        .table td {
+            padding: 0.75rem;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .table th {
+            background-color: #f7fafc;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .button {
+            display: inline-block;
+            padding: 0.75rem 1.5rem;
+            border-radius: 0.375rem;
+            font-weight: 500;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        .button-blue {
+            background-color: #3182ce;
+            color: #ffffff;
+        }
+
+        .button-blue:hover {
+            background-color: #2c5282;
+        }
+
+        .button-green {
+            background-color: #38a169;
+            color: #ffffff;
+        }
+
+        .button-green:hover {
+            background-color: #2f855a;
+        }
+
+        .error-message {
+            background-color: #fed7d7;
+            border: 1px solid #f56565;
+            color: #c53030;
+            padding: 1rem;
+            border-radius: 0.375rem;
+        }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <!-- 自定义过滤器：获取字典值 -->
+    {% load custom_filters %}
+    <div class="container mx-auto p-8 grid grid-cols-1 md:grid-cols-2 gap-8">
+        <!-- 左侧输入区域 -->
+        <div class="card p-6">
+            <h1 class="text-3xl font-bold text-center text-blue-600 mb-6">反应器温度分布分析</h1>
+            <form method="post" class="space-y-4">
+                {% csrf_token %}
+                {% for field, label_unit in field_labels.items %}
+                    {% with label=label_unit.0 unit=label_unit.1 %}
+                        <div>
+                            <label for="{{ field }}" class="block text-sm font-medium text-gray-700">{{ label }} ({{ unit }})</label>
+                            <input type="text" id="{{ field }}" name="{{ field }}" value="{{ input_data|get_item:field|default:'' }}"
+                                class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                        </div>
+                    {% endwith %}
+                {% endfor %}
+                <button type="submit" class="button button-blue w-full">提交</button>
+            </form>
+            {% if input_history %}
+            <div class="card p-6 mt-8">
+                <h2 class="text-2xl font-bold text-blue-600 mb-4">历史记录</h2>
+                <div class="overflow-x-auto">
+                    <table class="table min-w-full">
+                        <thead>
+                            <tr>
+                                <th>序号</th>
+                                <th>比放热量 (J/g)</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for entry in input_history %}
+                            <tr>
+                                <td>{{ forloop.counter }}</td>
+                                <td>{{ entry.specific_heat_release|floatformat:2 }}</td>
+                                <td>
+                                    <a href="?history_index={{ forloop.counter0 }}" class="text-blue-600 hover:text-blue-700">查看</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+        <!-- 右侧输出区域 -->
+        <div>
+            {% if error_message %}
+            <div class="error-message mb-4">
+                <strong>错误:</strong> {{ error_message }}
+            </div>
+            {% endif %}
+
+            {% if result %}
+            <div class="card p-6">
+                <h2 class="text-2xl font-bold text-blue-600 mb-4">分析结果</h2>
+                <div class="overflow-x-auto">
+                    <table class="table min-w-full">
+                        <thead>
+                            <tr>
+                                <th>参数</th>
+                                <th>数值及参数范围</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>指前因子</td>
+                                <td>
+                                    <div class="font-medium">{{ result.pre_exponential_factor }}</div>
+                                    {% if selected_sub_range %}
+                                    <div class="text-sm text-gray-500 mt-1">
+                                        参数范围：{{ selected_sub_range.kinetic_a }}
+                                    </div>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>活化能</td>
+                                <td>
+                                    <div class="font-medium">{{ result.activation_energy }}</div>
+                                    {% if selected_sub_range %}
+                                    <div class="text-sm text-gray-500 mt-1">
+                                        参数范围：{{ selected_sub_range.kinetic_e }}
+                                    </div>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>反应焓变</td>
+                                <td>
+                                    <div class="font-medium">{{ result.enthalpy_change }}</div>
+                                    {% if selected_sub_range %}
+                                    <div class="text-sm text-gray-500 mt-1">
+                                        参数范围：{{ selected_sub_range.enthalpy_change }}
+                                    </div>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                {% if specific_heat_release is not None %}
+                <h2 class="text-2xl font-bold text-blue-600 mt-6 mb-2">比放热量</h2>
+                <p class="text-gray-700">{{ specific_heat_release|floatformat:2 }} J/g</p>
+                {% endif %}
+
+                {% if plot_url %}
+                <h2 class="text-2xl font-bold text-blue-600 mt-6 mb-2">温度分布曲线</h2>
+                <div class="overflow-hidden rounded-lg">
+                    <img src="data:image/png;base64,{{ plot_url }}" alt="温度分布曲线" class="w-full h-auto">
+                </div>
+                {% endif %}
+
+                <a href="?download=1" class="button button-green mt-4 inline-block">下载拟合数据</a>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- 添加自定义过滤器（如果未定义） -->
+    <script>
+        // 确保表单提交时数据完整
+        document.querySelector('form').addEventListener('submit', function(e) {
+            const inputs = this.querySelectorAll('input');
+            let isValid = true;
+            inputs.forEach(input => {
+                if (!input.value.trim()) {
+                    isValid = false;
+                    input.classList.add('border-red-500');
+                } else {
+                    input.classList.remove('border-red-500');
+                }
+            });
+            if (!isValid) {
+                e.preventDefault();
+                alert('请填写所有必填字段！');
+            }
+        });
+    </script>
+</body>
+</html>

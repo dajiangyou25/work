@@ -1,0 +1,1172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TD24计算工具（修复方法一拟合逻辑）</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+
+    <!-- 配置Tailwind自定义颜色和字体 -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3b82f6',
+                        secondary: '#10b981',
+                        accent: '#6366f1',
+                        neutral: '#f3f4f6',
+                        dark: '#1f2937',
+                        method1: '#3b82f6',  // 线性外推法颜色
+                        method2: '#ec4899',  // 迭代法颜色
+                        debug: '#f59e0b'      // 调试信息颜色
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .transition-custom {
+                transition: all 0.3s ease;
+            }
+            .shadow-custom {
+                box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+            }
+            .method1-bg {
+                background-color: rgba(59, 130, 246, 0.1);
+            }
+            .method2-bg {
+                background-color: rgba(236, 72, 153, 0.1);
+            }
+            .debug-bg {
+                background-color: rgba(245, 158, 11, 0.05);
+            }
+            .debug-text {
+                color: #92400e;
+                font-family: monospace;
+                font-size: 0.85rem;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 font-sans text-dark">
+    <div class="container mx-auto px-4 py-8 max-w-7xl">
+        <!-- 页面标题 -->
+        <header class="text-center mb-10">
+            <h1 class="text-[clamp(1.8rem,4vw,2.5rem)] font-bold text-dark mb-2">TD24计算工具</h1>
+            <p class="text-gray-600 max-w-3xl mx-auto">方法一：仅使用最大放热速率点前的数据，从起始端筛选最优线性片段</p>
+            <div class="mt-4 flex flex-wrap justify-center gap-4 text-sm">
+                <div class="flex items-center px-3 py-1 rounded-full bg-method1-bg text-method1">
+                    <span class="w-3 h-3 rounded-full bg-method1 mr-2"></span>
+                    方法一：线性外推法（修复拟合逻辑）
+                </div>
+                <div class="flex items-center px-3 py-1 rounded-full bg-method2-bg text-method2">
+                    <span class="w-3 h-3 rounded-full bg-method2 mr-2"></span>
+                    方法二：迭代法
+                </div>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- 左侧：输入区域 -->
+            <div class="lg:col-span-1 space-y-6">
+                <!-- 数据输入卡片 -->
+                <div class="bg-white rounded-xl shadow-custom p-6 transition-custom hover:shadow-lg">
+                    <h2 class="text-xl font-semibold mb-4 flex items-center">
+                        <i class="fa fa-database text-primary mr-2"></i>数据输入
+                    </h2>
+
+                    <!-- 热惰性系数输入 -->
+                    <div class="mb-5">
+                        <label for="phi" class="block text-sm font-medium text-gray-700 mb-1">热惰性系数 (φ)</label>
+                        <input type="number" id="phi" value="1" min="0.1" step="0.1"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-custom">
+                    </div>
+
+                    <!-- 时间数据输入 -->
+                    <div class="mb-5">
+                        <label for="timeData" class="block text-sm font-medium text-gray-700 mb-1">
+                            时间数据 (min)
+                            <span class="text-xs text-gray-500 ml-2">用逗号或空格分隔多个值</span>
+                        </label>
+                        <textarea id="timeData" rows="4"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-custom">
+0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120
+                        </textarea>
+                    </div>
+
+                    <!-- 温度数据输入 -->
+                    <div class="mb-5">
+                        <label for="tempData" class="block text-sm font-medium text-gray-700 mb-1">
+                            温度数据 (°C)
+                            <span class="text-xs text-gray-500 ml-2">用逗号或空格分隔多个值，需与时间数据一一对应</span>
+                        </label>
+                        <textarea id="tempData" rows="4"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-custom">
+25, 30, 40, 55, 75, 90, 100, 105, 108, 110, 111, 111.5, 112
+                        </textarea>
+                    </div>
+
+                    <!-- 气体常数和初始温度设置 -->
+                    <div class="grid grid-cols-2 gap-4 mb-5">
+                        <div>
+                            <label for="gasConstant" class="block text-sm font-medium text-gray-700 mb-1">气体常数 R (J/mol·K)</label>
+                            <input type="number" id="gasConstant" value="8.314" step="0.001"
+                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-custom">
+                        </div>
+                        <div>
+                            <label for="initialT0" class="block text-sm font-medium text-gray-700 mb-1">初始温度 T0 (°C)</label>
+                            <input type="number" id="initialT0" value="90" step="0.1"
+                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-custom">
+                        </div>
+                    </div>
+
+                    <!-- 线性度阈值设置 -->
+                    <div class="mb-5">
+                        <label for="linearThreshold" class="block text-sm font-medium text-gray-700 mb-1">
+                            线性度阈值 (R²)
+                            <span class="text-xs text-gray-500 ml-2">方法一/二选取线性段的最低R²值（建议≥0.9）</span>
+                        </label>
+                        <input type="number" id="linearThreshold" value="0.9" min="0.5" max="1" step="0.01"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-method1 focus:border-method1 transition-custom">
+                    </div>
+
+                    <!-- 数据预览按钮 -->
+                    <button id="previewBtn" class="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium py-2 px-4 rounded-lg transition-custom mb-3 flex items-center justify-center">
+                        <i class="fa fa-line-chart mr-2"></i>绘制温度-时间图表
+                    </button>
+
+                    <!-- 数据预览表格 -->
+                    <div id="dataPreview" class="mb-4 hidden max-h-60 overflow-y-auto">
+                        <table class="min-w-full divide-y divide-gray-200 text-sm">
+                            <thead>
+                                <tr>
+                                    <th class="px-3 py-2 bg-gray-50 text-left text-xs font-medium text-gray-500 uppercase tracking-wider rounded-l-lg">序号</th>
+                                    <th class="px-3 py-2 bg-gray-50 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">时间 (min)</th>
+                                    <th class="px-3 py-2 bg-gray-50 text-left text-xs font-medium text-gray-500 uppercase tracking-wider rounded-r-lg">温度 (°C)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="previewTableBody" class="bg-white divide-y divide-gray-200">
+                                <!-- 预览数据将在这里显示 -->
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- 计算按钮 -->
+                    <button id="calculateBtn" class="w-full bg-primary hover:bg-primary/90 text-white font-medium py-3 px-4 rounded-lg transition-custom flex items-center justify-center">
+                        <i class="fa fa-calculator mr-2"></i>同时计算两种方法
+                    </button>
+                </div>
+
+                <!-- 帮助信息卡片 -->
+                <div class="bg-blue-50 rounded-xl p-6 border border-blue-100">
+                    <h3 class="text-lg font-semibold mb-3 text-blue-800 flex items-center">
+                        <i class="fa fa-info-circle mr-2"></i>方法一修复说明
+                    </h3>
+                    <ul class="text-sm text-blue-700 space-y-2">
+                        <li><i class="fa fa-check-circle mr-1"></i>1. 计算放热速率，找到最大速率点（tMax）</li>
+                        <li><i class="fa fa-check-circle mr-1"></i>2. 仅保留 t < tMax 的数据（排除最大速率后的数据）</li>
+                        <li><i class="fa fa-check-circle mr-1"></i>3. 从数据起始端开始，逐步增加点计算R²</li>
+                        <li><i class="fa fa-check-circle mr-1"></i>4. 选择R²最高且≥阈值的初始片段拟合</li>
+                        <li><i class="fa fa-check-circle mr-1"></i>5. 用拟合方程外推TD24（φ=1条件）</li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- 右侧：结果和图表区域 -->
+            <div class="lg:col-span-2 space-y-6">
+                <!-- 计算结果卡片 -->
+                <div class="bg-white rounded-xl shadow-custom p-6 transition-custom hover:shadow-lg">
+                    <h2 class="text-xl font-semibold mb-6 flex items-center">
+                        <i class="fa fa-bar-chart text-accent mr-2"></i>计算结果对比
+                    </h2>
+
+                    <div id="resultContainer" class="space-y-6 opacity-50">
+                        <div class="flex justify-center items-center h-40">
+                            <p class="text-gray-500">请输入数据并点击计算按钮</p>
+                        </div>
+                    </div>
+
+                    <!-- 计算过程折叠面板 -->
+                    <div class="mt-8 space-y-6">
+                        <!-- 方法一计算过程 - 默认展开 -->
+                        <div>
+                            <button id="toggleDetails1" class="text-sm text-method1 hover:text-method1/80 flex items-center transition-custom w-full justify-between">
+                                <div class="flex items-center">
+                                    <span class="w-3 h-3 rounded-full bg-method1 mr-2"></span>
+                                    <span>方法一：线性外推法计算过程（修复拟合）</span>
+                                </div>
+                                <i class="fa fa-chevron-down transition-transform duration-300 rotate-180"></i>
+                            </button>
+                            <div id="calculationDetails1" class="mt-4 text-sm text-gray-700 space-y-4 method1-bg p-4 rounded-lg">
+                                <!-- 方法一计算过程将在这里动态生成 -->
+                            </div>
+                        </div>
+
+                        <!-- 方法二计算过程 - 默认展开 -->
+                        <div>
+                            <button id="toggleDetails2" class="text-sm text-method2 hover:text-method2/80 flex items-center transition-custom w-full justify-between">
+                                <div class="flex items-center">
+                                    <span class="w-3 h-3 rounded-full bg-method2 mr-2"></span>
+                                    <span>方法二：迭代法计算过程</span>
+                                </div>
+                                <i class="fa fa-chevron-down transition-transform duration-300 rotate-180"></i>
+                            </button>
+                            <div id="calculationDetails2" class="mt-4 text-sm text-gray-700 space-y-4 method2-bg p-4 rounded-lg max-h-[600px] overflow-y-auto">
+                                <!-- 方法二计算过程将在这里动态生成 -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 图表区域 -->
+                <div class="bg-white rounded-xl shadow-custom p-6 transition-custom hover:shadow-lg">
+                    <h2 class="text-xl font-semibold mb-4 flex items-center">
+                        <i class="fa fa-line-chart text-secondary mr-2"></i>数据分析图表
+                    </h2>
+
+                    <!-- 图表选择器 -->
+                    <div class="mb-4 flex flex-wrap gap-2">
+                        <button class="chart-tab active px-3 py-1 rounded text-sm bg-primary text-white" data-chart="temperature">温度-时间曲线</button>
+                        <button class="chart-tab px-3 py-1 rounded text-sm bg-gray-200 text-gray-700 hover:bg-gray-300 transition-custom" data-chart="rate">放热速率曲线（标最大点）</button>
+                        <button class="chart-tab px-3 py-1 rounded text-sm bg-gray-200 text-gray-700 hover:bg-gray-300 transition-custom" data-chart="method1">方法一拟合（仅前数据）</button>
+                        <button class="chart-tab px-3 py-1 rounded text-sm bg-gray-200 text-gray-700 hover:bg-gray-300 transition-custom" data-chart="method2">方法二拟合</button>
+                    </div>
+
+                    <!-- 图表容器 -->
+                    <div class="h-80 border border-gray-200 rounded-lg relative">
+                        <canvas id="chartCanvas" class="w-full h-full"></canvas>
+                        <div id="chartPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center text-center text-gray-400">
+                            <i class="fa fa-area-chart text-4xl mb-2"></i>
+                            <p>输入数据后可预览温度-时间图表</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 页脚 -->
+        <footer class="mt-12 text-center text-gray-500 text-sm">
+            <p>TD24计算工具 | 方法一拟合逻辑修复：仅用最大放热速率前数据</p>
+        </footer>
+    </div>
+
+    <script>
+        // 全局变量
+        let calculationData = {
+            method1: null,  // 线性外推法结果（修复后）
+            method2: null   // 迭代法结果
+        };
+        let inputData = null; // 存储解析后的输入数据
+        let myChart = null; // Chart.js实例
+        let currentChartType = 'temperature';
+
+        // 页面加载完成后初始化
+        window.addEventListener('load', function() {
+            // 初始化事件监听
+            initEventListeners();
+
+            // 尝试解析初始数据
+            const initialData = parseInputData();
+            if (initialData) {
+                inputData = initialData;
+            }
+        });
+
+        // 初始化事件监听器
+        function initEventListeners() {
+            // 预览数据按钮事件
+            document.getElementById('previewBtn').addEventListener('click', function() {
+                const data = parseInputData();
+                if (data) {
+                    inputData = data;
+                    displayDataPreview(data);
+                    // 切换到温度-时间图表
+                    document.querySelectorAll('.chart-tab').forEach(tab => {
+                        if (tab.getAttribute('data-chart') === 'temperature') {
+                            tab.click();
+                        }
+                    });
+                }
+            });
+
+            // 计算按钮事件
+            document.getElementById('calculateBtn').addEventListener('click', calculateAllMethods);
+
+            // 切换详情按钮事件
+            document.getElementById('toggleDetails1').addEventListener('click', function() {
+                const detailsDiv = document.getElementById('calculationDetails1');
+                const icon = this.querySelector('i');
+                detailsDiv.classList.toggle('hidden');
+                icon.classList.toggle('rotate-180');
+            });
+
+            document.getElementById('toggleDetails2').addEventListener('click', function() {
+                const detailsDiv = document.getElementById('calculationDetails2');
+                const icon = this.querySelector('i');
+                detailsDiv.classList.toggle('hidden');
+                icon.classList.toggle('rotate-180');
+            });
+
+            // 图表标签切换事件
+            document.querySelectorAll('.chart-tab').forEach(tab => {
+                tab.addEventListener('click', function() {
+                    document.querySelectorAll('.chart-tab').forEach(t => {
+                        t.classList.remove('active', 'bg-primary', 'text-white');
+                        t.classList.add('bg-gray-200', 'text-gray-700');
+                    });
+                    this.classList.add('active', 'bg-primary', 'text-white');
+
+                    currentChartType = this.getAttribute('data-chart');
+                    if (currentChartType === 'temperature' && inputData) {
+                        drawChart(currentChartType);
+                    } else if (calculationData.method1 && calculationData.method2) {
+                        drawChart(currentChartType);
+                    } else {
+                        showChartStatus(currentChartType === 'temperature' ?
+                            '请先输入数据并点击"绘制温度-时间图表"' :
+                            '请先输入数据并计算结果');
+                    }
+                });
+            });
+        }
+
+        // 显示图表状态信息
+        function showChartStatus(message) {
+            const placeholder = document.getElementById('chartPlaceholder');
+            if (placeholder) {
+                placeholder.innerHTML = `<i class="fa fa-info-circle text-4xl mb-2"></i><p>${message}</p>`;
+                placeholder.classList.remove('hidden');
+            }
+            if (myChart) {
+                myChart.destroy();
+                myChart = null;
+            }
+        }
+
+        // 显示数据预览
+        function displayDataPreview(data) {
+            const { times, temps } = data;
+            const tableBody = document.getElementById('previewTableBody');
+            const previewDiv = document.getElementById('dataPreview');
+            if (!tableBody || !previewDiv) return;
+
+            tableBody.innerHTML = '';
+            for (let i = 0; i < times.length; i++) {
+                const row = document.createElement('tr');
+                row.innerHTML = `<td class="px-3 py-2">${i + 1}</td><td class="px-3 py-2">${times[i].toFixed(2)}</td><td class="px-3 py-2">${temps[i].toFixed(2)}</td>`;
+                tableBody.appendChild(row);
+            }
+            previewDiv.classList.remove('hidden');
+        }
+
+        // 解析输入的数据
+        function parseInputData() {
+            const timeInput = document.getElementById('timeData');
+            const tempInput = document.getElementById('tempData');
+            const linearThresholdInput = document.getElementById('linearThreshold');
+            if (!timeInput || !tempInput || !linearThresholdInput) return null;
+
+            const timeText = timeInput.value.trim();
+            const tempText = tempInput.value.trim();
+            const linearThreshold = parseFloat(linearThresholdInput.value);
+
+            // 验证输入
+            if (!timeText || !tempText) { alert('请输入时间和温度数据'); return null; }
+            if (isNaN(linearThreshold) || linearThreshold < 0.5 || linearThreshold > 1) {
+                alert('请输入0.5到1之间的线性度阈值'); return null;
+            }
+
+            // 分割数据
+            const timeStrings = timeText.split(/[,|\s]+/).filter(s => s.trim() !== '');
+            const tempStrings = tempText.split(/[,|\s]+/).filter(s => s.trim() !== '');
+
+            // 验证数据数量
+            if (timeStrings.length !== tempStrings.length) {
+                alert(`时间数据点数（${timeStrings.length}）与温度数据点数（${tempStrings.length}）不匹配`);
+                return null;
+            }
+            if (timeStrings.length < 5) {
+                alert('请至少输入5组数据以保证计算准确性');
+                return null;
+            }
+
+            // 转换为数值并验证
+            const times = [];
+            const temps = [];
+            for (let i = 0; i < timeStrings.length; i++) {
+                const t = parseFloat(timeStrings[i]);
+                const T = parseFloat(tempStrings[i]);
+                if (isNaN(t) || isNaN(T)) {
+                    alert(`第${i+1}组数据包含无效数字: 时间="${timeStrings[i]}", 温度="${tempStrings[i]}"`);
+                    return null;
+                }
+                times.push(t);
+                temps.push(T);
+            }
+
+            // 检查时间是否递增
+            for (let i = 1; i < times.length; i++) {
+                if (times[i] <= times[i-1]) {
+                    alert(`时间数据必须按递增顺序排列，第${i+1}个时间点不满足`);
+                    return null;
+                }
+            }
+
+            // 获取其他参数
+            const phi = parseFloat(document.getElementById('phi').value);
+            const gasConstant = parseFloat(document.getElementById('gasConstant').value);
+            const initialT0 = parseFloat(document.getElementById('initialT0').value);
+            if (isNaN(phi) || phi <= 0) { alert('请输入有效的热惰性系数'); return null; }
+            if (isNaN(gasConstant) || gasConstant <= 0) { alert('请输入有效的气体常数'); return null; }
+
+            return {
+                times, temps, phi, gasConstant, initialT0, linearThreshold
+            };
+        }
+
+        // 计算两种方法并显示结果
+        function calculateAllMethods() {
+            const data = parseInputData();
+            if (!data) return;
+
+            inputData = data;
+            calculationData.method1 = calculateMethod1(data); // 修复后的方法一
+            calculationData.method2 = calculateMethod2(data);
+
+            if (!calculationData.method1 || !calculationData.method2) return;
+
+            // 隐藏图表占位符
+            const placeholder = document.getElementById('chartPlaceholder');
+            if (placeholder) placeholder.classList.add('hidden');
+
+            // 显示结果和图表
+            displayResults();
+            drawChart(currentChartType);
+        }
+
+        // -------------------------- 修复后的方法一：线性外推法 --------------------------
+        function calculateMethod1(inputData) {
+            const { times, temps, phi, linearThreshold, gasConstant, initialT0 } = inputData;
+            const details = [];
+            details.push(`<p><strong>1. 基本参数:</strong> 热惰性系数 φ=${phi}, 线性度阈值 R²≥${linearThreshold}</p>`);
+
+            // 1. 计算放热速率（温度对时间的一阶微分）
+            const rates = calculateDerivatives(times, temps);
+            if (!rates || rates.length === 0 || rates.some(isNaN)) {
+                alert('方法一：放热速率计算出错，请检查您的数据');
+                return null;
+            }
+            details.push(`<p><strong>2. 放热速率计算:</strong> 计算得到${rates.length}个速率值，反映温度随时间变化率</p>`);
+
+            // 2. 找到最大放热速率点（tMax），严格限定
+            let maxRate = -Infinity;
+            let maxRateIndex = 0;
+            for (let i = 0; i < rates.length; i++) {
+                if (rates[i] > maxRate) {
+                    maxRate = rates[i];
+                    maxRateIndex = i;
+                }
+            }
+            const tMax = times[maxRateIndex];
+            const TAtMaxRate = temps[maxRateIndex];
+            details.push(`<p><strong>3. 最大放热速率点:</strong> 在 t=${tMax.toFixed(2)}min 处，速率=${maxRate.toFixed(4)}°C/min，温度=${TAtMaxRate.toFixed(2)}°C</p>`);
+
+            // 3. 仅保留最大放热速率点之前的数据（t < tMax）
+            const validIndices = [];
+            for (let i = 0; i < times.length; i++) {
+                if (times[i] < tMax) {  // 严格小于最大速率点
+                    validIndices.push(i);
+                }
+            }
+
+            if (validIndices.length < 3) {
+                alert(`方法一：最大放热速率点前的数据不足（仅${validIndices.length}个点），无法进行有效拟合`);
+                return null;
+            }
+
+            const validTimes = validIndices.map(i => times[i]);
+            const validTemps = validIndices.map(i => temps[i]);
+            details.push(`<p><strong>4. 筛选后数据:</strong> 保留最大速率点前的${validTimes.length}个数据点（t < ${tMax.toFixed(2)}min）</p>`);
+
+            // 4. 计算1/T和ln(1/(T-T0))（T0为初始温度）
+            const T0 = initialT0;
+            const invT = validTemps.map(T => 1 / (T + 273.15));  // 转换为开尔文
+            const lnTerms = validTemps.map(T => {
+                const deltaT = T - T0;
+                if (deltaT <= 0) {
+                    details.push(`<p class="text-red-500">错误：温度${T.toFixed(2)}°C 不大于初始温度 T0=${T0.toFixed(2)}°C，无法计算 ln(1/(T-T0))</p>`);
+                    return NaN;
+                }
+                return Math.log(1 / deltaT);
+            });
+
+            if (lnTerms.some(isNaN)) {
+                alert('方法一：计算ln(1/(T-T0))时出现错误，请检查初始温度设置是否合理');
+                return null;
+            }
+
+            // 5. 从起始端逐步增加点，计算每个片段的R²，找到最优线性片段
+            let bestR2 = -Infinity;
+            let bestEndIndex = 0;
+            let bestFit = null;
+
+            // 尝试从起始点开始，逐步增加数据点数量
+            for (let end = 2; end < validTimes.length; end++) {  // 至少需要3个点才能拟合
+                const x = invT.slice(0, end + 1);  // 从0到end的所有点
+                const y = lnTerms.slice(0, end + 1);
+
+                // 计算线性拟合和R²
+                const fit = linearRegression(x, y);
+                if (!fit) continue;
+
+                // 记录每个片段的R²值（用于调试）
+                details.push(`<p class="debug-text">  - 片段 [0-${end}] (${end+1}个点): R²=${fit.r2.toFixed(6)}</p>`);
+
+                // 更新最优拟合
+                if (fit.r2 > bestR2 && fit.r2 >= linearThreshold) {
+                    bestR2 = fit.r2;
+                    bestEndIndex = end;
+                    bestFit = fit;
+                }
+            }
+
+            if (!bestFit) {
+                details.push(`<p class="text-red-500">未找到满足R²≥${linearThreshold}的线性片段，最佳R²=${bestR2.toFixed(6)}</p>`);
+                alert(`方法一：未找到满足线性度阈值（R²≥${linearThreshold}）的初始数据片段`);
+                return null;
+            }
+
+            details.push(`<p><strong>5. 最优线性片段:</strong> 从起点到第${bestEndIndex+1}个点（共${bestEndIndex+1}个点），R²=${bestR2.toFixed(6)}</p>`);
+            details.push(`<p>   拟合方程: ln(1/(T-T0)) = ${bestFit.slope.toFixed(6)} × (1/T) + ${bestFit.intercept.toFixed(6)}</p>`);
+
+            // 6. 计算活化能 E = -slope × R
+            const E = -bestFit.slope * gasConstant;
+            details.push(`<p><strong>6. 活化能计算:</strong> E = -斜率 × R = -${bestFit.slope.toFixed(2)} × ${gasConstant} ≈ ${E.toFixed(2)} J/mol</p>`);
+
+            // 7. 计算TD24（在φ=1条件下，外推到24小时=1440分钟）
+            const targetTime = 1440;  // 24小时 = 1440分钟
+            // 外推公式：ln(t) = ln(1/(T-T0)) - (E/(R×T)) + ln(φ)
+            // 对于φ=1，ln(φ)=0，因此：ln(1440) = ln(1/(T-T0)) - (E/(R×T))
+            // 代入拟合方程 ln(1/(T-T0)) = slope×(1/T) + intercept
+            // 得到：ln(1440) = slope×(1/T) + intercept - (E/(R×T))
+            // 由于 E = -slope×R，代入后：
+            // ln(1440) = slope×(1/T) + intercept + (slope×R)/(R×T)
+            // ln(1440) = slope×(1/T) + intercept + slope×(1/T)
+            // ln(1440) = 2×slope×(1/T) + intercept
+
+            const lnTargetTime = Math.log(targetTime);
+            const invTD24 = (lnTargetTime - bestFit.intercept) / (2 * bestFit.slope);
+            const TD24 = (1 / invTD24) - 273.15;  // 转换为摄氏度
+
+            details.push(`<p><strong>7. TD24计算:</strong> 外推至24小时（1440分钟）的温度</p>`);
+            details.push(`<p>   ln(1440) = 2×斜率×(1/TD24) + 截距 → TD24 = ${TD24.toFixed(2)}°C</p>`);
+
+            // 返回计算结果和中间数据
+            return {
+                td24: TD24,
+                activationEnergy: E,
+                r2: bestR2,
+                equation: { slope: bestFit.slope, intercept: bestFit.intercept },
+                maxRateTime: tMax,
+                validIndices: validIndices,
+                bestIndices: Array.from({length: bestEndIndex + 1}, (_, i) => validIndices[i]),
+                details: details
+            };
+        }
+
+        // -------------------------- 方法二：迭代法 --------------------------
+        function calculateMethod2(inputData) {
+            const { times, temps, phi, linearThreshold, gasConstant, initialT0 } = inputData;
+            const details = [];
+            details.push(`<p><strong>1. 基本参数:</strong> 热惰性系数 φ=${phi}, 线性度阈值 R²≥${linearThreshold}</p>`);
+
+            // 1. 计算1/T和ln(t)
+            const T0 = initialT0;
+            const invT = temps.map(T => 1 / (T + 273.15));  // 转换为开尔文
+            const lnTimes = times.map(t => Math.log(t));
+
+            // 2. 从后往前筛选满足线性度的最大片段
+            let bestR2 = -Infinity;
+            let bestStartIndex = times.length - 1;
+            let bestFit = null;
+
+            // 尝试不同的起始点，从后往前
+            for (let start = times.length - 3; start >= 0; start--) {
+                const x = invT.slice(start);
+                const y = lnTimes.slice(start);
+
+                // 计算线性拟合和R²
+                const fit = linearRegression(x, y);
+                if (!fit) continue;
+
+                // 记录每个片段的R²值（用于调试）
+                details.push(`<p class="debug-text">  - 片段 [${start}-${times.length-1}] (${times.length-start}个点): R²=${fit.r2.toFixed(6)}</p>`);
+
+                // 更新最优拟合
+                if (fit.r2 > bestR2 && fit.r2 >= linearThreshold) {
+                    bestR2 = fit.r2;
+                    bestStartIndex = start;
+                    bestFit = fit;
+
+                    // 找到第一个满足条件的最大片段即可
+                    break;
+                }
+            }
+
+            if (!bestFit) {
+                details.push(`<p class="text-red-500">未找到满足R²≥${linearThreshold}的线性片段，最佳R²=${bestR2.toFixed(6)}</p>`);
+                alert(`方法二：未找到满足线性度阈值（R²≥${linearThreshold}）的数据片段`);
+                return null;
+            }
+
+            details.push(`<p><strong>2. 最优线性片段:</strong> 从第${bestStartIndex+1}个点到终点（共${times.length-bestStartIndex}个点），R²=${bestR2.toFixed(6)}</p>`);
+            details.push(`<p>   拟合方程: ln(t) = ${bestFit.slope.toFixed(6)} × (1/T) + ${bestFit.intercept.toFixed(6)}</p>`);
+
+            // 3. 计算活化能 E = -slope × R
+            const E = -bestFit.slope * gasConstant;
+            details.push(`<p><strong>3. 活化能计算:</strong> E = -斜率 × R = -${bestFit.slope.toFixed(2)} × ${gasConstant} ≈ ${E.toFixed(2)} J/mol</p>`);
+
+            // 4. 计算TD24（在φ=1条件下，24小时=1440分钟）
+            const targetTime = 1440;
+            const lnTargetTime = Math.log(targetTime / phi);  // 考虑热惰性系数
+            const invTD24 = (lnTargetTime - bestFit.intercept) / bestFit.slope;
+            const TD24 = (1 / invTD24) - 273.15;  // 转换为摄氏度
+
+            details.push(`<p><strong>4. TD24计算:</strong> ln(1440/φ) = 斜率×(1/TD24) + 截距 → TD24 = ${TD24.toFixed(2)}°C</p>`);
+
+            // 返回计算结果
+            return {
+                td24: TD24,
+                activationEnergy: E,
+                r2: bestR2,
+                equation: { slope: bestFit.slope, intercept: bestFit.intercept },
+                bestIndices: Array.from({length: times.length - bestStartIndex}, (_, i) => bestStartIndex + i),
+                details: details
+            };
+        }
+
+        // -------------------------- 辅助函数 --------------------------
+
+        // 计算温度对时间的一阶微分（放热速率）
+        function calculateDerivatives(times, temps) {
+            if (times.length !== temps.length || times.length < 2) return null;
+
+            const derivatives = [];
+
+            // 第一个点使用向前差分
+            derivatives.push((temps[1] - temps[0]) / (times[1] - times[0]));
+
+            // 中间点使用中心差分
+            for (let i = 1; i < times.length - 1; i++) {
+                const dt = times[i + 1] - times[i - 1];
+                const dT = temps[i + 1] - temps[i - 1];
+                derivatives.push(dT / dt);
+            }
+
+            // 最后一个点使用向后差分
+            derivatives.push((temps[times.length - 1] - temps[times.length - 2]) /
+                            (times[times.length - 1] - times[times.length - 2]));
+
+            return derivatives;
+        }
+
+        // 线性回归计算 (y = slope * x + intercept)
+        function linearRegression(x, y) {
+            if (x.length !== y.length || x.length < 2) return null;
+
+            const n = x.length;
+            let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0, sumYY = 0;
+
+            for (let i = 0; i < n; i++) {
+                sumX += x[i];
+                sumY += y[i];
+                sumXY += x[i] * y[i];
+                sumXX += x[i] * x[i];
+                sumYY += y[i] * y[i];
+            }
+
+            // 计算斜率和截距
+            const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
+            const intercept = (sumY - slope * sumX) / n;
+
+            // 计算R²值
+            const ssTotal = sumYY - (sumY * sumY) / n;
+            const ssResidual = sumYY - slope * sumXY - intercept * sumY;
+            const r2 = 1 - (ssResidual / ssTotal);
+
+            return { slope, intercept, r2 };
+        }
+
+        // 显示计算结果
+        function displayResults() {
+            const container = document.getElementById('resultContainer');
+            const details1 = document.getElementById('calculationDetails1');
+            const details2 = document.getElementById('calculationDetails2');
+
+            if (!container || !details1 || !details2) return;
+
+            // 填充计算过程详情
+            details1.innerHTML = calculationData.method1.details.join('');
+            details2.innerHTML = calculationData.method2.details.join('');
+
+            // 显示结果对比
+            container.innerHTML = `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <!-- 方法一结果 -->
+                    <div class="border border-method1/30 rounded-xl p-5 method1-bg">
+                        <h3 class="text-lg font-semibold mb-4 text-method1 flex items-center">
+                            <span class="w-3 h-3 rounded-full bg-method1 mr-2"></span>
+                            方法一：线性外推法（修复后）
+                        </h3>
+                        <div class="space-y-3">
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">TD24 温度:</span>
+                                <span class="font-bold text-xl text-method1">${calculationData.method1.td24.toFixed(2)}°C</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">活化能 E:</span>
+                                <span class="font-medium">${calculationData.method1.activationEnergy.toFixed(2)} J/mol</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">线性度 R²:</span>
+                                <span class="font-medium">${calculationData.method1.r2.toFixed(6)}</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">拟合点数:</span>
+                                <span class="font-medium">${calculationData.method1.bestIndices.length} 个（最大放热速率前）</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 方法二结果 -->
+                    <div class="border border-method2/30 rounded-xl p-5 method2-bg">
+                        <h3 class="text-lg font-semibold mb-4 text-method2 flex items-center">
+                            <span class="w-3 h-3 rounded-full bg-method2 mr-2"></span>
+                            方法二：迭代法
+                        </h3>
+                        <div class="space-y-3">
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">TD24 温度:</span>
+                                <span class="font-bold text-xl text-method2">${calculationData.method2.td24.toFixed(2)}°C</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">活化能 E:</span>
+                                <span class="font-medium">${calculationData.method2.activationEnergy.toFixed(2)} J/mol</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">线性度 R²:</span>
+                                <span class="font-medium">${calculationData.method2.r2.toFixed(6)}</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-gray-600">拟合点数:</span>
+                                <span class="font-medium">${calculationData.method2.bestIndices.length} 个</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            // 激活结果容器
+            container.classList.remove('opacity-50');
+        }
+
+        // 绘制图表
+        function drawChart(type) {
+            const ctx = document.getElementById('chartCanvas').getContext('2d');
+
+            // 销毁现有图表
+            if (myChart) {
+                myChart.destroy();
+            }
+
+            // 隐藏占位符
+            const placeholder = document.getElementById('chartPlaceholder');
+            if (placeholder) placeholder.classList.add('hidden');
+
+            // 根据类型绘制不同图表
+            switch (type) {
+                case 'temperature':
+                    drawTemperatureChart(ctx);
+                    break;
+                case 'rate':
+                    drawRateChart(ctx);
+                    break;
+                case 'method1':
+                    drawMethod1Chart(ctx);
+                    break;
+                case 'method2':
+                    drawMethod2Chart(ctx);
+                    break;
+            }
+        }
+
+        // 绘制温度-时间曲线
+        function drawTemperatureChart(ctx) {
+            const { times, temps } = inputData;
+
+            myChart = new Chart(ctx, {
+                type: 'scatter',
+                data: {
+                    datasets: [{
+                        label: '温度 (°C)',
+                        data: times.map((t, i) => ({ x: t, y: temps[i] })),
+                        backgroundColor: '#3b82f6',
+                        borderColor: '#3b82f6',
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        showLine: true,
+                        borderWidth: 2
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: '时间 (min)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: '温度 (°C)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        }
+                    },
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: '温度-时间曲线',
+                            font: { size: 16, weight: 'bold' }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `时间: ${context.parsed.x.toFixed(2)} min, 温度: ${context.parsed.y.toFixed(2)} °C`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 绘制放热速率曲线
+        function drawRateChart(ctx) {
+            const { times, temps } = inputData;
+            const rates = calculateDerivatives(times, temps);
+            const maxRateIndex = rates.indexOf(Math.max(...rates));
+
+            myChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    datasets: [{
+                        label: '放热速率 (°C/min)',
+                        data: times.map((t, i) => ({ x: t, y: rates[i] })),
+                        backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                        borderColor: '#3b82f6',
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        showLine: true,
+                        borderWidth: 2,
+                        fill: true
+                    }, {
+                        label: '最大放热速率点',
+                        data: [{ x: times[maxRateIndex], y: rates[maxRateIndex] }],
+                        backgroundColor: '#ef4444',
+                        borderColor: '#ef4444',
+                        pointRadius: 6,
+                        pointHoverRadius: 8,
+                        showLine: false
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: '时间 (min)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: '放热速率 (°C/min)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        }
+                    },
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: '放热速率曲线（标最大点）',
+                            font: { size: 16, weight: 'bold' }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    if (context.datasetIndex === 0) {
+                                        return `速率: ${context.parsed.y.toFixed(4)} °C/min`;
+                                    } else {
+                                        return `最大速率: ${context.parsed.y.toFixed(4)} °C/min  at t=${context.parsed.x.toFixed(2)} min`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 绘制方法一拟合曲线
+        function drawMethod1Chart(ctx) {
+            const { times, temps, initialT0 } = inputData;
+            const method1 = calculationData.method1;
+
+            if (!method1) return;
+
+            // 准备数据
+            const allPoints = times.map((t, i) => ({ x: t, y: temps[i] }));
+            const validPoints = method1.validIndices.map(i => ({ x: times[i], y: temps[i] }));
+            const bestPoints = method1.bestIndices.map(i => ({ x: times[i], y: temps[i] }));
+
+            // 计算拟合线
+            const T0 = initialT0;
+            const fitLinePoints = [];
+            const minT = Math.min(...method1.bestIndices.map(i => times[i]));
+            const maxT = Math.max(...method1.bestIndices.map(i => times[i]));
+
+            // 生成拟合线的点
+            for (let t = minT; t <= maxT; t += (maxT - minT) / 20) {
+                // 找到最接近t的温度值
+                let closestTemp = null;
+                let minDiff = Infinity;
+
+                for (let i = 0; i < times.length; i++) {
+                    const diff = Math.abs(times[i] - t);
+                    if (diff < minDiff) {
+                        minDiff = diff;
+                        closestTemp = temps[i];
+                    }
+                }
+
+                if (closestTemp !== null && closestTemp > T0) {
+                    const invT = 1 / (closestTemp + 273.15);
+                    const lnTerm = method1.equation.slope * invT + method1.equation.intercept;
+                    const deltaT = 1 / Math.exp(lnTerm);
+                    const temp = T0 + deltaT;
+                    fitLinePoints.push({ x: t, y: temp });
+                }
+            }
+
+            myChart = new Chart(ctx, {
+                type: 'scatter',
+                data: {
+                    datasets: [{
+                        label: '所有数据点',
+                        data: allPoints,
+                        backgroundColor: 'rgba(156, 163, 175, 0.5)',
+                        borderColor: 'rgba(156, 163, 175, 0.8)',
+                        pointRadius: 3,
+                        showLine: false
+                    }, {
+                        label: '最大速率前的数据点',
+                        data: validPoints,
+                        backgroundColor: 'rgba(59, 130, 246, 0.7)',
+                        borderColor: 'rgba(59, 130, 246, 1)',
+                        pointRadius: 4,
+                        showLine: false
+                    }, {
+                        label: '用于拟合的点',
+                        data: bestPoints,
+                        backgroundColor: 'rgba(16, 185, 129, 0.8)',
+                        borderColor: 'rgba(16, 185, 129, 1)',
+                        pointRadius: 5,
+                        showLine: false
+                    }, {
+                        label: '线性拟合线 (R²=' + method1.r2.toFixed(6) + ')',
+                        data: fitLinePoints,
+                        backgroundColor: 'transparent',
+                        borderColor: 'rgba(16, 185, 129, 1)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        showLine: true,
+                        tension: 0
+                    }, {
+                        label: '最大放热速率点',
+                        data: [{ x: method1.maxRateTime, y: temps[times.indexOf(method1.maxRateTime)] }],
+                        backgroundColor: '#ef4444',
+                        borderColor: '#ef4444',
+                        pointRadius: 6,
+                        showLine: false
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: '时间 (min)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: '温度 (°C)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        }
+                    },
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: `方法一拟合（仅最大速率前数据） - TD24: ${method1.td24.toFixed(2)}°C`,
+                            font: { size: 16, weight: 'bold' }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `时间: ${context.parsed.x.toFixed(2)} min, 温度: ${context.parsed.y.toFixed(2)} °C`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 绘制方法二拟合曲线
+        function drawMethod2Chart(ctx) {
+            const { times, temps } = inputData;
+            const method2 = calculationData.method2;
+
+            if (!method2) return;
+
+            // 准备数据
+            const allPoints = times.map((t, i) => ({ x: t, y: temps[i] }));
+            const bestPoints = method2.bestIndices.map(i => ({ x: times[i], y: temps[i] }));
+
+            // 计算拟合线
+            const T0 = inputData.initialT0;
+            const fitLinePoints = [];
+            const minT = Math.min(...method2.bestIndices.map(i => times[i]));
+            const maxT = Math.max(...method2.bestIndices.map(i => times[i]));
+
+            // 生成拟合线的点
+            for (let t = minT; t <= maxT; t += (maxT - minT) / 20) {
+                // 找到最接近t的温度值
+                let closestTemp = null;
+                let minDiff = Infinity;
+
+                for (let i = 0; i < times.length; i++) {
+                    const diff = Math.abs(times[i] - t);
+                    if (diff < minDiff) {
+                        minDiff = diff;
+                        closestTemp = temps[i];
+                    }
+                }
+
+                if (closestTemp !== null) {
+                    const invT = 1 / (closestTemp + 273.15);
+                    const lnT = method2.equation.slope * invT + method2.equation.intercept;
+                    const time = Math.exp(lnT);
+                    fitLinePoints.push({ x: time, y: closestTemp });
+                }
+            }
+
+            myChart = new Chart(ctx, {
+                type: 'scatter',
+                data: {
+                    datasets: [{
+                        label: '所有数据点',
+                        data: allPoints,
+                        backgroundColor: 'rgba(156, 163, 175, 0.5)',
+                        borderColor: 'rgba(156, 163, 175, 0.8)',
+                        pointRadius: 3,
+                        showLine: false
+                    }, {
+                        label: '用于拟合的点',
+                        data: bestPoints,
+                        backgroundColor: 'rgba(236, 72, 153, 0.8)',
+                        borderColor: 'rgba(236, 72, 153, 1)',
+                        pointRadius: 5,
+                        showLine: false
+                    }, {
+                        label: '线性拟合线 (R²=' + method2.r2.toFixed(6) + ')',
+                        data: fitLinePoints,
+                        backgroundColor: 'transparent',
+                        borderColor: 'rgba(236, 72, 153, 1)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        showLine: true,
+                        tension: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: '时间 (min)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: '温度 (°C)',
+                                font: { weight: 'bold' }
+                            },
+                            grid: { display: true, color: 'rgba(0, 0, 0, 0.05)' }
+                        }
+                    },
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: `方法二拟合 - TD24: ${method2.td24.toFixed(2)}°C`,
+                            font: { size: 16, weight: 'bold' }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `时间: ${context.parsed.x.toFixed(2)} min, 温度: ${context.parsed.y.toFixed(2)} °C`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>

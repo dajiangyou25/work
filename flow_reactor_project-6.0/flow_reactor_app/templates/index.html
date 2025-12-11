@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>流动反应器参数拟合工具</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet"/>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {primary: '#165DFF', secondary: '#00B42A', danger: '#F53F3F', warning: '#FF7D00', dark: '#1D2129', light: '#F2F3F5'},
+                    fontFamily: {inter: ['Inter', 'system-ui', 'sans-serif']}
+                }
+            }
+        }
+    </script>
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .card-shadow { box-shadow: 0 4px 20px rgba(0,0,0,0.08); }
+            .input-focus { @apply focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none; }
+            .btn-disabled { @apply opacity-50 cursor-not-allowed; }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 font-inter text-dark min-h-screen flex flex-col">
+    <nav class="bg-white shadow-sm sticky top-0 z-10">
+        <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+            <div class="flex items-center space-x-2">
+                <i class="fa fa-flask text-primary text-2xl"></i>
+                <h1 class="text-xl font-bold text-dark">流动反应器参数拟合工具</h1>
+            </div>
+            <div class="flex items-center space-x-4">
+                <button id="historyToggle" class="text-gray-600 hover:text-primary transition-colors">
+                    <i class="fa fa-history mr-1"></i>历史记录
+                </button>
+                <button id="helpButton" class="text-gray-600 hover:text-primary transition-colors">
+                    <i class="fa fa-question-circle mr-1"></i>帮助
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="flex-grow container mx-auto px-4 py-8">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-1 space-y-6">
+                <div class="bg-white rounded-xl p-6 card-shadow">
+                    <h2 class="text-lg font-semibold mb-4"><i class="fa fa-sliders text-primary mr-2"></i>反应器参数设置</h2>
+                    <form id="reactorForm" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label for="diameter" class="block text-sm font-medium text-gray-700 mb-1">直径 (m)</label>
+                                <input type="number" id="diameter" step="0.0001" value="0.0019"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="length" class="block text-sm font-medium text-gray-700 mb-1">长度 (m)</label>
+                                <input type="number" id="length" step="0.01" value="3.28"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="heat_trans_coef" class="block text-sm font-medium text-gray-700 mb-1">传热系数 (W/(m²·K))</label>
+                                <input type="number" id="heat_trans_coef" step="1" value="100"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="cooling_temp" class="block text-sm font-medium text-gray-700 mb-1">冷却温度 (°C)</label>
+                                <input type="number" id="cooling_temp" step="0.1" value="-15"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="density" class="block text-sm font-medium text-gray-700 mb-1">密度 (kg/m³)</label>
+                                <input type="number" id="density" step="1" value="1000"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="scp" class="block text-sm font-medium text-gray-700 mb-1">比热容 (J/(kg·K))</label>
+                                <input type="number" id="scp" step="1" value="4200"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="conc1" class="block text-sm font-medium text-gray-700 mb-1">入口浓度 (mol/L)</label>
+                                <input type="number" id="conc1" step="0.01" value="0.6"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="conc2" class="block text-sm font-medium text-gray-700 mb-1">反应物2浓度 (mol/L)</label>
+                                <input type="number" id="conc2" step="0.01" value="1.0"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="reaction_temp" class="block text-sm font-medium text-gray-700 mb-1">反应温度 (°C)</label>
+                                <input type="number" id="reaction_temp" step="0.1" value="-15"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="vol_rate" class="block text-sm font-medium text-gray-700 mb-1">体积流量 (mL/min)</label>
+                                <input type="number" id="vol_rate" step="0.1" value="10"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="reaction_order" class="block text-sm font-medium text-gray-700 mb-1">反应级数</label>
+                                <input type="number" id="reaction_order" step="0.1" value="2"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                            <div>
+                                <label for="conc_out" class="block text-sm font-medium text-gray-700 mb-1">出口浓度 (mol/L) [可选]</label>
+                                <input type="number" id="conc_out" step="0.0001"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus"/>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="bg-white rounded-xl p-6 card-shadow">
+                    <h2 class="text-lg font-semibold mb-4"><i class="fa fa-line-chart text-primary mr-2"></i>实验数据</h2>
+                    <div class="space-y-4">
+                        <div>
+                            <label for="x_data" class="block text-sm font-medium text-gray-700 mb-1">长度数据 (cm，空格分隔)</label>
+                            <textarea id="x_data" rows="3"
+                                      class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus">0 7 14 21 28 40 52 76 98 120 142 164 246 328</textarea>
+                        </div>
+                        <div>
+                            <label for="temp_data" class="block text-sm font-medium text-gray-700 mb-1">温度数据 (°C，空格分隔)</label>
+                            <textarea id="temp_data" rows="3"
+                                      class="w-full px-3 py-2 border border-gray-300 rounded-lg input-focus">-14.5 -12.8 -14.4 -14.7 -14.9 -14.9 -14.9 -15 -14.8 -14.9 -14.8 -14.8 -14.9 -14.9</textarea>
+                        </div>
+                        <button id="analyzeButton" class="w-full bg-primary hover:bg-primary/90 text-white font-medium py-2 px-4 rounded-lg flex items-center justify-center">
+                            <i class="fa fa-calculator mr-2"></i>开始分析
+                        </button>
+                    </div>
+                    <div class="flex flex-wrap gap-4 mb-4 mt-4">
+                        <button id="downloadLink" class="inline-flex items-center px-4 py-2 bg-secondary hover:bg-secondary/90 text-white rounded-lg">
+                            <i class="fa fa-download mr-2"></i>下载数据
+                        </button>
+                        <button id="newCalculationButton" class="inline-flex items-center px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded-lg">
+                            <i class="fa fa-plus mr-2"></i>新计算
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="lg:col-span-2 space-y-6">
+                <div id="resultCard" class="bg-white rounded-xl p-6 card-shadow hidden">
+                    <h2 class="text-lg font-semibold mb-4"><i class="fa fa-table text-primary mr-2"></i>拟合数据</h2>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                        <div class="p-4 bg-gray-50 rounded-lg">
+                            <h3 class="font-medium text-gray-700 mb-2">动力学参数</h3>
+                            <div class="space-y-2 text-sm">
+                                <div class="flex justify-between"><span>指前因子:</span><span id="pre_exponential_factor">1.23e+10 1/s</span></div>
+                                <div class="flex justify-between"><span>活化能:</span><span id="activation_energy">45000 J/mol</span></div>
+                                <div class="flex justify-between"><span>反应焓变:</span><span id="enthalpy_change">-75000 J/mol</span></div>
+                                <div class="flex justify-between"><span>总反应级数:</span><span id="reaction_order_result">2.0</span></div>
+                                <div class="flex justify-between"><span>组分反应级数:</span><span id="component_orders">组分1: 1.0, 组分2: 1.0</span></div>
+                            </div>
+                        </div>
+                        <div class="p-4 bg-gray-50 rounded-lg">
+                            <h3 class="font-medium text-gray-700 mb-2">拟合浓度</h3>
+                            <div class="space-y-2 text-sm">
+                                <div class="flex justify-between"><span>出口浓度:</span><span id="exit_concentration">0.023 mol/L</span></div>
+                                <div class="flex justify-between"><span>转化率:</span><span id="conversion_rate">96.17%</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="chartContainer" class="bg-white rounded-xl p-6 card-shadow">
+                    <h2 class="text-lg font-semibold mb-4"><i class="fa fa-area-chart text-primary mr-2"></i>Fitted curve</h2>
+                    <div class="space-y-6">
+                        <div class="h-80"><canvas id="resultChart"></canvas></div>
+                    </div>
+                </div>
+
+                <div id="loadingCard" class="bg-white rounded-xl p-6 card-shadow hidden">
+                    <div class="flex flex-col items-center py-12">
+                        <div class="w-16 h-16 border-4 border-primary/30 border-t-primary rounded-full animate-spin mb-4"></div>
+                        <p class="text-lg font-medium text-gray-700">正在进行参数拟合...</p>
+                        <div class="w-full max-w-md bg-gray-200 rounded-full h-2.5 mt-4">
+                            <div id="progressBar" class="bg-primary h-2.5 rounded-full" style="width: 0%"></div>
+                        </div>
+                        <p id="progressText" class="text-sm text-gray-500 mt-2">准备中...</p>
+                    </div>
+                </div>
+
+                <div id="errorCard" class="bg-white rounded-xl p-6 card-shadow hidden">
+                    <div class="bg-danger/10 border-l-4 border-danger p-4 rounded">
+                        <div class="flex">
+                            <div class="flex-shrink-0"><i class="fa fa-exclamation-triangle text-danger"></i></div>
+                            <div class="ml-3">
+                                <h3 class="text-sm font-medium text-danger">计算错误</h3>
+                                <p id="errorMessage" class="mt-2 text-sm text-gray-700"></p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="downloadSuccess" class="bg-white rounded-xl p-6 card-shadow hidden">
+                    <div class="bg-secondary/10 border-l-4 border-secondary p-4 rounded">
+                        <div class="flex">
+                            <div class="flex-shrink-0"><i class="fa fa-check-circle text-secondary"></i></div>
+                            <div class="ml-3">
+                                <h3 class="text-sm font-medium text-secondary">下载成功</h3>
+                                <p class="mt-2 text-sm text-gray-700">数据文件已成功下载</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <footer class="bg-white border-t py-4">
+        <div class="container mx-auto px-4 text-center text-gray-500 text-sm">
+            流动反应器参数拟合工具 &copy; 2025
+        </div>
+    </footer>
+
+    <script>
+        // 工具函数
+        const $ = (sel) => document.getElementById(sel);
+
+        // 获取 CSRF 令牌的函数
+        const getCsrfToken = () => {
+            const cookieValue = document.cookie
+                .split('; ')
+                .find(row => row.startsWith('csrftoken='))
+                ?.split('=')[1];
+            return cookieValue;
+        };
+
+        // 元素
+        const analyzeButton = $('analyzeButton');
+        const resultCard = $('resultCard');
+        const chartContainer = $('chartContainer');
+        const loadingCard = $('loadingCard');
+        const errorCard = $('errorCard');
+        const progressBar = $('progressBar');
+        const progressText = $('progressText');
+        const errorMessage = $('errorMessage');
+        const downloadLink = $('downloadLink');
+        const newCalculationButton = $('newCalculationButton');
+        const downloadSuccess = $('downloadSuccess');
+
+        // 状态变量
+        let resultChart = null;
+        let currentResult = null;
+
+        // 显示加载状态
+        const showLoading = () => {
+            loadingCard.classList.remove('hidden');
+            resultCard.classList.add('hidden');
+            errorCard.classList.add('hidden');
+            downloadSuccess.classList.add('hidden');
+            progressBar.style.width = '0%';
+            progressText.textContent = '准备中...';
+        };
+
+        // 更新进度
+        const updateProgress = (progress, message) => {
+            progressBar.style.width = `${progress}%`;
+            progressText.textContent = message;
+        };
+
+        // 显示结果
+        const showResult = (result) => {
+            loadingCard.classList.add('hidden');
+            resultCard.classList.remove('hidden');
+            errorCard.classList.add('hidden');
+            downloadSuccess.classList.add('hidden');
+
+            // 更新结果
+            $('pre_exponential_factor').textContent = result.pre_exponential_factor;
+            $('activation_energy').textContent = result.activation_energy;
+            $('enthalpy_change').textContent = result.enthalpy_change;
+            $('reaction_order_result').textContent = result.reaction_order;
+            $('component_orders').textContent = result.component_orders;
+            $('exit_concentration').textContent = result.exit_concentration;
+            $('conversion_rate').textContent = result.conversion_rate;
+
+            // 绘制图表
+            renderChart(result);
+        };
+
+        // 显示错误
+        const showError = (message) => {
+            loadingCard.classList.add('hidden');
+            resultCard.classList.add('hidden');
+            errorCard.classList.remove('hidden');
+            downloadSuccess.classList.add('hidden');
+            errorMessage.textContent = message;
+        };
+
+        // 绘制图表 - 修复实测数据点异常（0度额外点）
+        const renderChart = (result) => {
+            // 准备数据
+            const xData = result.x_sim.map(x => x * 100);  // m to cm
+            const TData = result.T_sim.map(T => T - 273.15);  // K to °C
+            const CData = result.C_sim;
+
+            // 修复：处理实验数据（过滤空字符串和非数字，避免空值转0）
+            const xExp = result.input_data.x_data
+                .split(/\s+/)                  // 按空格拆分
+                .filter(item => item.trim() !== '')  // 过滤空字符串（核心修复）
+                .map(Number)                   // 转换为数字
+                .filter(num => !isNaN(num));   // 过滤非数字值（额外防护）
+
+            const TExp = result.input_data.temp_data
+                .split(/\s+/)
+                .filter(item => item.trim() !== '')  // 同上，过滤空字符串
+                .map(Number)
+                .filter(num => !isNaN(num));
+
+            // 销毁现有图表
+            if (resultChart) {
+                resultChart.destroy();
+                resultChart = null;
+            }
+
+            // 创建新图表
+            const ctx = $('resultChart').getContext('2d');
+            resultChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    datasets: [
+                        {
+                            label: 'Simulated temperature (°C)',
+                            xAxisID: 'x-axis-length',
+                            yAxisID: 'y-axis-temp',
+                            data: xData.map((x, i) => ({x, y: TData[i]})),
+                            borderColor: '#165DFF',
+                            backgroundColor: 'rgba(22, 93, 255, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            tension: 0.3,
+                            fill: false
+                        },
+                        {
+                            label: 'Experimental temperature (°C)',
+                            xAxisID: 'x-axis-length',
+                            yAxisID: 'y-axis-temp',
+                            data: xExp.map((x, i) => ({x, y: TExp[i]})),  // 使用过滤后的数据
+                            borderColor: '#F53F3F',
+                            backgroundColor: '#F53F3F',
+                            borderWidth: 0,
+                            pointRadius: 4,
+                            pointStyle: 'circle',
+                            fill: false
+                        },
+                        {
+                            label: 'Simulated concentration (mol/L)',
+                            xAxisID: 'x-axis-length',
+                            yAxisID: 'y-axis-conc',
+                            data: xData.map((x, i) => ({x, y: CData[i]})),
+                            borderColor: '#00B42A',
+                            backgroundColor: 'rgba(0, 180, 42, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            tension: 0.3,
+                            fill: false
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        'x-axis-length': {
+                            type: 'linear',
+                            position: 'bottom',
+                            title: {
+                                display: true,
+                                text: 'Reactor length (cm)'
+                            },
+                            min: 0,
+                            max: Math.max(...xExp, ...xData) * 1.1
+                        },
+                        'y-axis-temp': {
+                            type: 'linear',
+                            position: 'left',
+                            title: {
+                                display: true,
+                                text: 'Temperature (°C)'
+                            },
+                            grid: {
+                                drawOnChartArea: true
+                            },
+                            suggestedMin: Math.min(...TExp) - 1,
+                            suggestedMax: Math.max(...TExp) + 1
+                        },
+                        'y-axis-conc': {
+                            type: 'linear',
+                            position: 'right',
+                            title: {
+                                display: true,
+                                text: 'Concentration (mol/L)'
+                            },
+                            grid: {
+                                drawOnChartArea: false
+                            },
+                            suggestedMin: 0,
+                            suggestedMax: Math.max(...CData) * 1.1
+                        }
+                    },
+                    plugins: {
+                        legend: {
+                            position: 'top'
+                        },
+                        tooltip: {
+                            mode: 'index',
+                            intersect: false,
+                            callbacks: {
+                                label: function(context) {
+                                    let label = context.dataset.label || '';
+                                    if (label) {
+                                        label += ': ';
+                                    }
+                                    if (context.parsed.y !== null) {
+                                        label += context.parsed.y.toFixed(4);
+                                    }
+                                    return label;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        };
+
+        // 分析反应器 - 修复前后端通信问题 + 强化数据验证
+        const analyzeReactor = async () => {
+            // 收集表单数据
+            const formData = {
+                diameter: parseFloat($('diameter').value),
+                length: parseFloat($('length').value),
+                heat_trans_coef: parseFloat($('heat_trans_coef').value),
+                cooling_temp: parseFloat($('cooling_temp').value),
+                density: parseFloat($('density').value),
+                scp: parseFloat($('scp').value),
+                conc1: parseFloat($('conc1').value),
+                conc2: parseFloat($('conc2').value),
+                reaction_temp: parseFloat($('reaction_temp').value),
+                vol_rate: parseFloat($('vol_rate').value),
+                reaction_order: parseFloat($('reaction_order').value),
+                x_data: $('x_data').value,
+                temp_data: $('temp_data').value
+            };
+
+            // 添加可选字段
+            if ($('conc_out').value) {
+                formData.conc_out = parseFloat($('conc_out').value);
+            }
+
+            // 验证数据：非空检查
+            if (!formData.x_data.trim() || !formData.temp_data.trim()) {
+                showError("请输入长度和温度数据");
+                return;
+            }
+
+            // 验证数据：过滤空值 + 检查非数字
+            const xValues = formData.x_data
+                .split(/\s+/)
+                .filter(item => item.trim() !== '')
+                .map(item => parseFloat(item));
+            const tempValues = formData.temp_data
+                .split(/\s+/)
+                .filter(item => item.trim() !== '')
+                .map(item => parseFloat(item));
+
+            // 检查非数字值
+            const hasInvalidX = xValues.some(isNaN);
+            const hasInvalidTemp = tempValues.some(isNaN);
+            if (hasInvalidX || hasInvalidTemp) {
+                showError("实验数据中包含非数字字符，请检查输入（仅允许数字和空格）");
+                return;
+            }
+
+            // 检查数据长度一致性
+            if (xValues.length !== tempValues.length) {
+                showError(`长度数据（${xValues.length}个点）和温度数据（${tempValues.length}个点）点数不一致`);
+                return;
+            }
+
+            // 显示加载状态
+            showLoading();
+
+            try {
+                // 调用后端API - 修复CSRF和URL问题
+                const response = await fetch('/analyze/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRFToken': getCsrfToken()
+                    },
+                    body: JSON.stringify(formData)
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.error || '服务器错误');
+                }
+
+                const result = await response.json();
+
+                if (!result.success) {
+                    throw new Error(result.error || '计算失败');
+                }
+
+                // 保存当前结果
+                currentResult = result.result;
+
+                // 显示结果
+                showResult(result.result);
+            } catch (error) {
+                showError(error.message || '发生未知错误');
+            }
+        };
+
+        // 下载数据
+        const downloadData = () => {
+            if (!currentResult) return;
+
+            // 显示下载提示
+            downloadSuccess.classList.remove('hidden');
+
+            // 生成下载数据
+            const content = generateDownloadData();
+            const blob = new Blob([content], {type: 'text/plain'});
+            const url = URL.createObjectURL(blob);
+
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `反应器数据_${new Date().toLocaleDateString().replace(/\//g, '-')}_${new Date().toLocaleTimeString().replace(/:/g, '-')}.txt`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+
+            // 3秒后隐藏下载成功提示
+            setTimeout(() => {
+                downloadSuccess.classList.add('hidden');
+            }, 3000);
+        };
+
+        // 生成下载数据
+        const generateDownloadData = () => {
+            if (!currentResult) return '';
+
+            const {x_sim, T_sim, C_sim, input_data} = currentResult;
+            let content = "流动反应器模拟结果\n\n";
+            content += "反应器参数:\n";
+            for (const [key, value] of Object.entries(input_data)) {
+                content += `${key}: ${value}\n`;
+            }
+            content += "\n拟合结果:\n";
+            content += `指前因子: ${currentResult.pre_exponential_factor}\n`;
+            content += `活化能: ${currentResult.activation_energy}\n`;
+            content += `反应焓变: ${currentResult.enthalpy_change}\n`;
+            content += `总反应级数: ${currentResult.reaction_order}\n`;
+            content += `组分反应级数: ${currentResult.component_orders}\n`;
+            content += `出口浓度: ${currentResult.exit_concentration}\n`;
+            content += `转化率: ${currentResult.conversion_rate}\n`;
+
+            content += "\n模拟数据:\n";
+            content += "长度(cm),温度(°C),浓度(mol/L)\n";
+
+            for (let i = 0; i < x_sim.length; i++) {
+                content += `${(x_sim[i] * 100).toFixed(6)},${(T_sim[i] - 273.15).toFixed(6)},${C_sim[i].toFixed(6)}\n`;
+            }
+
+            return content;
+        };
+
+        // 新计算处理
+        const handleNewCalculation = () => {
+            if (confirm('确定要开始新的计算吗？当前结果将被清除。')) {
+                // 隐藏结果卡片
+                resultCard.classList.add('hidden');
+
+                // 隐藏错误卡片
+                errorCard.classList.add('hidden');
+
+                // 隐藏下载成功提示
+                downloadSuccess.classList.add('hidden');
+
+                // 销毁图表
+                if (resultChart) {
+                    resultChart.destroy();
+                    resultChart = null;
+                }
+
+                // 清空图表区域
+                const canvas = $('resultChart');
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                // 显示初始提示
+                ctx.font = '16px Arial';
+                ctx.fillStyle = '#9CA3AF';
+                ctx.textAlign = 'center';
+                ctx.fillText('点击"开始分析"生成图表', canvas.width/2, canvas.height/2);
+            }
+        };
+
+        // 事件监听器
+        analyzeButton.addEventListener('click', analyzeReactor);
+
+        newCalculationButton.addEventListener('click', handleNewCalculation);
+
+        downloadLink.addEventListener('click', (e) => {
+            e.preventDefault();
+            downloadData();
+        });
+
+        // 初始化页面
+        // 在图表上显示初始提示
+        const canvas = $('resultChart');
+        const ctx = canvas.getContext('2d');
+        ctx.font = '16px Arial';
+        ctx.fillStyle = '#9CA3AF';
+        ctx.textAlign = 'center';
+        ctx.fillText('点击"开始分析"生成图表', canvas.width/2, canvas.height/2);
+    </script>
+</body>
+</html>

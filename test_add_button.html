@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>测试添加组分按钮</title>
+  </head>
+  <body>
+    <button id="addReactionRowBtn">添加组分</button>
+    <table>
+      <tbody id="reactionTableBody">
+        <tr>
+          <td>A</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <script>
+      const $ = (selector) => document.getElementById(selector);
+
+      const bindReactionTableEvents = () => {
+        const addBtn = document.getElementById("addReactionRowBtn");
+        const tbody = $("reactionTableBody");
+
+        console.log("bindReactionTableEvents called");
+        console.log("addBtn:", addBtn);
+        console.log("tbody:", tbody);
+
+        if (!addBtn) {
+          console.log("addBtn is null!");
+          return;
+        }
+
+        addBtn.addEventListener("click", () => {
+          console.log("Add button clicked!");
+          const newRow = document.createElement("tr");
+          newRow.innerHTML = "<td>新行</td>";
+          tbody.appendChild(newRow);
+          console.log(
+            "New row added. Total rows:",
+            tbody.querySelectorAll("tr").length
+          );
+        });
+      };
+
+      document.addEventListener("DOMContentLoaded", () => {
+        console.log("DOMContentLoaded event fired");
+        bindReactionTableEvents();
+      });
+    </script>
+  </body>
+</html>

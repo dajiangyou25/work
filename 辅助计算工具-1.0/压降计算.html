@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>管路压降计算工具</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+    :root {
+        --primary: #2563eb;
+        --primary-light: #3b82f6;
+        --primary-dark: #1d4ed8;
+        --secondary: #64748b;
+        --success: #10b981;
+        --warning: #f59e0b;
+        --danger: #ef4444;
+        --light-bg: #f8fafc;
+        --card-bg: #ffffff;
+        --border-color: #e2e8f0;
+        --text-primary: #1e293b;
+        --text-secondary: #64748b;
+        --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.1);
+        --shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
+        --transition: all 0.3s ease;
+    }
+
+    * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+    }
+
+    body {
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        background-color: var(--light-bg);
+        color: var(--text-primary);
+        line-height: 1.6;
+        padding: 15px 5px; /* 减小左右内边距 */
+    }
+
+    .container {
+        max-width: 98%; /* 大幅增加最大宽度比例 */
+        width: 100%; /* 确保容器占满可用宽度 */
+        margin: 0 auto;
+        padding: 0 10px; /* 仅保留最小内边距 */
+    }
+
+    header {
+        text-align: center;
+        margin-bottom: 30px;
+        padding-bottom: 15px;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    h1 {
+        color: var(--primary-dark);
+        margin-bottom: 10px;
+        font-size: 1.8rem;
+    }
+
+    h2 {
+        color: var(--primary);
+        margin: 0 0 15px 0;
+        font-size: 1.4rem;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    h2 i {
+        font-size: 1.2em;
+    }
+
+    .notes-container {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 15px;
+        margin-bottom: 25px;
+        width: 100%;
+    }
+
+    .note {
+        padding: 12px 15px;
+        border-radius: 6px;
+        font-size: 0.9rem;
+        flex: 1;
+        min-width: 300px;
+        box-shadow: var(--shadow-sm);
+    }
+
+    .unit-note {
+        background-color: #f0f9ff;
+        border-left: 4px solid var(--primary);
+        color: #0369a1;
+    }
+
+    .flow-note {
+        background-color: #fff7ed;
+        border-left: 4px solid var(--warning);
+        color: #c2410c;
+    }
+
+    .card {
+        background-color: var(--card-bg);
+        border-radius: 8px;
+        box-shadow: var(--shadow);
+        padding: 20px;
+        margin-bottom: 25px;
+        transition: var(--transition);
+        width: 100%; /* 确保卡片占满宽度 */
+    }
+
+    .card:hover {
+        box-shadow: var(--shadow-lg);
+    }
+
+    .card-header {
+        margin-bottom: 15px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .template-selector {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 20px;
+        flex-wrap: wrap; /* 允许换行 */
+    }
+
+    select, button {
+        padding: 8px 16px;
+        border-radius: 6px;
+        font-size: 0.9rem;
+        transition: var(--transition);
+    }
+
+    select {
+        border: 1px solid var(--border-color);
+        background-color: white;
+        min-width: 200px;
+    }
+
+    select:focus {
+        outline: none;
+        border-color: var(--primary);
+        box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
+    }
+
+    button {
+        background-color: var(--primary);
+        color: white;
+        border: none;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    button:hover {
+        background-color: var(--primary-dark);
+        transform: translateY(-1px);
+    }
+
+    button:active {
+        transform: translateY(0);
+    }
+
+    button.secondary {
+        background-color: var(--secondary);
+    }
+
+    button.secondary:hover {
+        background-color: #475569;
+    }
+
+    .button-group {
+        display: flex;
+        gap: 10px;
+        margin: 20px 0;
+        flex-wrap: wrap; /* 允许按钮组换行 */
+    }
+
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 15px;
+        min-width: 700px; /* 确保表格有足够宽度显示内容 */
+    }
+
+    th, td {
+        padding: 12px 15px;
+        text-align: center;
+        border: 1px solid var(--border-color);
+        white-space: nowrap; /* 防止内容换行 */
+    }
+
+    th {
+        background-color: #f1f5f9;
+        color: var(--text-primary);
+        font-weight: 600;
+        position: relative;
+    }
+
+    th .tooltip {
+        position: absolute;
+        bottom: 100%;
+        left: 50%;
+        transform: translateX(-50%);
+        background-color: #0f172a;
+        color: white;
+        padding: 5px 10px;
+        border-radius: 4px;
+        font-size: 0.8rem;
+        white-space: nowrap;
+        opacity: 0;
+        visibility: hidden;
+        transition: var(--transition);
+        z-index: 10;
+    }
+    th .tooltip-1 {
+        position: absolute;
+        bottom: 100%;
+        left: 50%;
+        transform: translateX(-50%);
+        background-color: #0f172a;
+        color: red;
+        padding: 5px 10px;
+        border-radius: 4px;
+        font-size: 0.8rem;
+        white-space: nowrap;
+        opacity: 0;
+        visibility: hidden;
+        transition: var(--transition);
+        z-index: 10;
+    }
+    th:hover .tooltip {
+        opacity: 1;
+        visibility: visible;
+        bottom: calc(100% + 5px);
+    }
+
+    input[type=number] {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid var(--border-color);
+        border-radius: 4px;
+        text-align: center;
+        transition: var(--transition);
+        font-size: 0.9rem;
+        min-width: 80px; /* 确保输入框有最小宽度 */
+    }
+
+    input[type=number]:focus {
+        border-color: var(--primary);
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
+    }
+
+    input[type=number]:read-only {
+        background-color: #f8fafc;
+        color: var(--text-secondary);
+        cursor: not-allowed;
+    }
+
+    .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 25px;
+        width: 100%;
+    }
+
+    .debug-info {
+        background-color: #1e293b;
+        color: #e2e8f0;
+        padding: 20px;
+        border-radius: 8px;
+        font-family: monospace;
+        font-size: 0.85rem;
+        max-height: 400px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        box-shadow: var(--shadow);
+        width: 100%;
+    }
+
+    .debug-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 15px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid #334155;
+    }
+
+    .debug-title {
+        font-weight: 600;
+        color: #94a3b8;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .highlight {
+        color: #38bdf8;
+    }
+
+    .parameter-group {
+        margin-bottom: 15px;
+    }
+
+    /* 表格滚动容器 - 关键优化 */
+    .table-container {
+        overflow-x: auto;
+        margin-bottom: 15px;
+        width: 100%; /* 确保容器占满宽度 */
+        padding-bottom: 5px; /* 避免滚动条遮挡内容 */
+    }
+
+    /* 响应式布局优化 */
+    @media (max-width: 1024px) {
+        .grid {
+            grid-template-columns: 1fr;
+        }
+        body {
+            padding: 15px 5px;
+        }
+        h1 {
+            font-size: 1.6rem;
+        }
+        h2 {
+            font-size: 1.3rem;
+        }
+    }
+
+    @media (max-width: 768px) {
+        .notes-container {
+            flex-direction: column;
+        }
+        .note {
+            min-width: auto;
+            font-size: 0.85rem;
+            padding: 10px 12px;
+        }
+        .template-selector {
+            flex-direction: column;
+            align-items: stretch;
+        }
+        select, button {
+            width: 100%;
+            padding: 10px;
+            font-size: 0.85rem;
+        }
+        .button-group {
+            flex-direction: column;
+        }
+        th, td {
+            padding: 8px 10px;
+            font-size: 0.85rem;
+        }
+        input[type=number] {
+            font-size: 0.85rem;
+            padding: 6px 8px;
+        }
+        .card {
+            padding: 15px;
+        }
+        h1 {
+            font-size: 1.4rem;
+        }
+        h2 {
+            font-size: 1.2rem;
+        }
+        .debug-info {
+            font-size: 0.8rem;
+            padding: 15px;
+        }
+    }
+
+    @media (max-width: 480px) {
+        body {
+            padding: 10px 2px;
+        }
+        .note {
+            padding: 8px 10px;
+            font-size: 0.8rem;
+        }
+        th .tooltip {
+            font-size: 0.7rem;
+            padding: 3px 6px;
+        }
+    }
+</style>
+</head>
+<body>
+<div class="container">
+    <header>
+        <h1><i class="fas fa-calculator"></i> 管路压降计算工具</h1>
+        <p>管路系统压降计算，支持多种工况参数设置与分析</p>
+    </header>
+
+    <div class="notes-container">
+        <div class="note unit-note">
+            <strong><i class="fas fa-ruler"></i> 单位说明：</strong>
+            密度单位为kg/m³，黏度单位为mPa·s，流量单位为立方米/小时（m³/h），
+            内径单位为mm，长度单位为m，压降结果单位为千帕（kPa）
+        </div>
+        <div class="note flow-note">
+            <strong><i class="fas fa-info-circle"></i> 计算规则：</strong>
+            流量相同时，使用入口流量计算所有参数；流量不同时，摩擦系数λ使用出口流速计算，
+            其他所有参数使用入口流速计算
+        </div>
+    </div>
+
+    <div class="grid">
+        <!-- 装置参数 -->
+        <div class="card">
+            <div class="card-header">
+                <h2><i class="fas fa-cogs"></i> 装置参数</h2>
+            </div>
+            <div class="template-selector">
+                <label for="deviceSelect" style="font-weight: 500;">装置模板：</label>
+                <select id="deviceSelect">
+                    <option value="">-- 请选择 --</option>
+                    <option value="h502">珲石502车间</option>
+                    <option value="onlyReactor">仅含反应器（长度100m，内径6mm）</option>
+                </select>
+                <button onclick="applyTemplate()"><i class="fas fa-check"></i> 应用模板</button>
+            </div>
+            <div class="table-container">
+                <table id="tblDevice">
+                    <thead>
+                        <tr>
+                            <th>密度ρ
+                                <span class="tooltip">单位：kg/m³</span>
+                            </th>
+                            <th>黏度μ
+                                <span class="tooltip">单位：mPa·s</span>
+                            </th>
+                            <th>入口流量Q_in
+                                <span class="tooltip">单位：m³/h</span>
+                            </th>
+                            <th>出口流量Q_out
+                                <span class="tooltip">单位：m³/h</span>
+                            </th>
+                            <th>计算压降ΔP
+                                <span class="tooltip-1">单位：kPa</span>
+                            </th>
+                            <th>实测压降
+                                <span class="tooltip">单位：kPa</span>
+                            </th>
+                            <th>误差
+                                <span class="tooltip">相对误差</span>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><input type="number" step="any" placeholder="例如：850"></td>
+                            <td><input type="number" step="any" placeholder="例如：0.45"></td>
+                            <td><input type="number" step="any" placeholder="例如：36"></td>
+                            <td><input type="number" step="any" placeholder="例如：34"></td>
+                            <td><input type="number" readonly></td>
+                            <td><input type="number" step="any" placeholder="可选"></td>
+                            <td><input type="number" readonly step="any"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- 管路参数 -->
+        <div class="card">
+            <div class="card-header">
+                <h2><i class="fas fa-pipe-section"></i> 管路参数</h2>
+            </div>
+            <div class="table-container">
+                <table id="tblPipe">
+                    <thead>
+                        <tr>
+                            <th>名称</th>
+                            <th>数量n</th>
+                            <th>内径d
+                                <span class="tooltip">单位：mm</span>
+                            </th>
+                            <th>长度L
+                                <span class="tooltip">单位：m</span>
+                            </th>
+                            <th>阻力系数ξ</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="button-group">
+        <button onclick="calculate()"><i class="fas fa-calculator"></i> 计算压降</button>
+        <button onclick="resetForm()" class="secondary"><i class="fas fa-eraser"></i> 重置表单</button>
+        <button onclick="toggleDebug()" class="secondary"><i class="fas fa-code"></i> 隐藏/显示调试信息</button>
+    </div>
+
+    <!-- 调试信息区域 -->
+    <div class="card">
+        <div class="debug-header">
+            <div class="debug-title">
+                <i class="fas fa-terminal"></i> 调试信息
+            </div>
+        </div>
+        <div class="debug-info" id="debugInfo" style="display: block;"></div>
+    </div>
+</div>
+
+<script>
+/* ---------- 常量定义 ---------- */
+const PI = 3.141592653589793;
+const M3_PER_HOUR_TO_M3_PER_SEC = 1 / 3600; // m³/h → m³/s转换因子
+
+/* ---------- 模板数据 ---------- */
+const templates = {
+    h502: {
+        rho: 800,
+        mu: 0.5,
+        Qin: 0.01,
+        Qout: 0.02,
+        pipes: [
+            { name: '连接管-1',   n: 5,  d: 12.7,  L: 20,  xi: 0 },
+            { name: '连接管-2',   n: 1,  d: 9.525, L: 5,   xi: 0 },
+            { name: '预热器',     n: 2,  d: 6,     L: 80,  xi: 0 },
+            { name: '反应器',     n: 2,  d: 6,     L: 200, xi: 0 },
+            { name: '冷凝管',     n: 1,  d: 6,     L: 160, xi: 0 },
+            { name: '1/2直角接头', n: 9,  d: 12.7,  L: 0,   xi: 0.35 },
+            { name: '3/8直角接头', n: 20, d: 9.525, L: 0,   xi: 0.35 },
+            { name: '1/2三通接头', n: 1,  d: 12.7,  L: 0,   xi: 0 },
+            { name: '3/8三通接头', n: 8,  d: 9.525, L: 0,   xi: 0 }
+        ]
+    },
+    onlyReactor: {
+        rho: 800,
+        mu: 0.5,
+        Qin: 0.01,
+        Qout:0.02,
+        pipes: [
+            { name: '反应器', n: 1, d: 6, L: 100, xi: 0 }
+        ]
+    }
+};
+
+/* ---------- 初始化函数 ---------- */
+function init() {
+    // 初始化管路表格为默认模板
+    loadPipesFromTemplate('h502');
+
+    // 初始化调试信息
+    document.getElementById('debugInfo').textContent = "请输入参数并点击计算按钮开始计算...";
+}
+
+/* ---------- 工具函数 ---------- */
+// 从模板加载管路参数
+function loadPipesFromTemplate(templateName) {
+    const tbody = document.querySelector('#tblPipe tbody');
+    tbody.innerHTML = ''; // 清空现有内容
+
+    const template = templates[templateName];
+    if (template && template.pipes) {
+        template.pipes.forEach(p => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>${p.name}</td>
+                <td><input type="number" value="${p.n}" step="any"></td>
+                <td><input type="number" value="${p.d}" step="any"></td>
+                <td><input type="number" value="${p.L}" step="any"></td>
+                <td><input type="number" value="${p.xi}" step="any"></td>`;
+            tbody.appendChild(tr);
+        });
+    }
+}
+
+// 获取表格输入值
+function val(tr, col) {
+    const v = parseFloat(tr.children[col].children[0].value);
+    return isNaN(v) ? 0 : v;
+}
+
+// 显示/隐藏调试信息
+function toggleDebug() {
+    const debugEl = document.getElementById('debugInfo');
+    debugEl.style.display = debugEl.style.display === 'none' ? 'block' : 'none';
+}
+
+/* ---------- 摩擦系数计算函数 ---------- */
+function GetLamda(diameter, velocity, density, viscosity, debugLog) {
+    const re = diameter * velocity * density / viscosity;
+    debugLog.push(`雷诺数 Re = ${re.toFixed(6)}`);
+
+    let lambda;
+    if (re < 4000) {
+        lambda = 64 / re;  // 层流
+        debugLog.push(`流态：层流，摩擦系数 λ = ${lambda.toFixed(6)}`);
+    } else {
+        lambda = Math.pow(1 / (1.8 * Math.log10(re / 6.9)), 2);  // 湍流
+        debugLog.push(`流态：湍流，摩擦系数 λ = ${lambda.toFixed(6)}`);
+    }
+    return lambda;
+}
+
+/* ---------- 流速计算函数 ---------- */
+function calculateVelocity(flowRate, diameter) {
+    // 流速公式：v = Q / A，其中A = πd²/4
+    const area = PI * Math.pow(diameter, 2) / 4;  // 横截面积
+    const velocity = flowRate / area;             // 流速
+    return { velocity, area };
+}
+
+/* ---------- 核心计算函数 ---------- */
+function calculate() {
+    // 初始化调试信息
+    const debugEl = document.getElementById('debugInfo');
+    const debugLog = ['===== 计算过程详情 ====='];
+
+    try {
+        const dev = document.querySelector('#tblDevice tbody tr');
+
+        // 获取基础参数
+        const rho = val(dev, 0);
+        const muRaw = val(dev, 1);
+        const mu = muRaw / 1000; // 转换为Pa·s
+        const Qin_m3h = val(dev, 2);
+        const Qout_m3h = val(dev, 3);
+
+        // 记录基础参数
+        debugLog.push('\n【基础参数】');
+        debugLog.push(`密度 ρ = ${rho} kg/m³`);
+        debugLog.push(`黏度 μ = ${muRaw} mPa·s（转换后：${mu.toFixed(6)} Pa·s）`);
+        debugLog.push(`入口流量 Q_in = ${Qin_m3h} m³/h`);
+        debugLog.push(`出口流量 Q_out = ${Qout_m3h} m³/h`);
+
+        // 输入验证
+        if (rho <= 0) throw new Error('密度必须大于0');
+        if (mu <= 0) throw new Error('黏度必须大于0');
+        if (Qin_m3h <= 0 || Qout_m3h <= 0) throw new Error('入口和出口流量必须大于0');
+
+        // 判断流量是否相同
+        const flowSame = Qin_m3h === Qout_m3h;
+        debugLog.push(`\n【流量判断】${flowSame ? '出入口流量完全一致' : '出入口流量不同'}`);
+
+        // 流量单位转换（m³/h → m³/s）
+        const Qin = Qin_m3h * M3_PER_HOUR_TO_M3_PER_SEC;
+        const Qout = Qout_m3h * M3_PER_HOUR_TO_M3_PER_SEC;
+        debugLog.push(`入口流量（转换为m³/s）：${Qin.toFixed(9)} m³/s`);
+        debugLog.push(`出口流量（转换为m³/s）：${Qout.toFixed(9)} m³/s`);
+
+        const pipes = [...document.querySelectorAll('#tblPipe tbody tr')];
+        let totalP = 0;
+
+        if (flowSame) {
+            // 流量相同时：仅使用入口流量计算所有参数
+            debugLog.push('\n【计算模式】流量相同，使用入口流量计算所有参数');
+            debugLog.push('----------------------------------------');
+
+            for (const r of pipes) {
+                const name = r.children[0].textContent;
+                const n = val(r, 1);
+                const d_mm = val(r, 2);
+                const L = val(r, 3);
+                const xi = val(r, 4);
+
+                // 跳过无效参数
+                if (d_mm <= 0) {
+                    debugLog.push(`\n[${name}] 检测到无效内径（≤0），终止计算`);
+                    break;
+                }
+                if (n <= 0 || L < 0) {
+                    debugLog.push(`\n[${name}] 参数无效（数量≤0或长度<0），跳过`);
+                    continue;
+                }
+
+                // 计算流速（仅入口流量）
+                const d = d_mm / 1000; // 转换为米
+                const { velocity, area } = calculateVelocity(Qin, d);
+                const componentLog = [`\n[${name}] 开始计算`];
+                componentLog.push(`参数：数量n=${n}，内径d=${d_mm}mm（${d.toFixed(6)}m），长度L=${L}m，阻力系数ξ=${xi}`);
+                componentLog.push(`流速计算：v = Q_in / A = ${Qin.toFixed(9)} / ${area.toFixed(9)} = ${velocity.toFixed(6)} m/s`);
+
+                // 计算摩擦系数（使用入口流速）
+                const lambda = GetLamda(d, velocity, rho, mu, componentLog);
+
+                // 计算压降
+                const term1 = lambda * L / d; // 沿程阻力项
+                const term2 = xi; // 局部阻力项
+                const dp = n * (term1 + term2) * rho * Math.pow(velocity, 2) / 2;
+
+                componentLog.push(`沿程阻力项（λL/d）= ${term1.toFixed(6)}`);
+                componentLog.push(`局部阻力项（ξ）= ${term2.toFixed(6)}`);
+                componentLog.push(`单段压降 = ${dp.toFixed(6)} Pa`);
+
+                // 合并日志并累加压降
+                debugLog.push(...componentLog);
+                totalP += dp;
+            }
+        } else {
+            // 流量不同时：λ使用出口流速，其余使用入口流速
+            debugLog.push('\n【计算模式】流量不同，双流速计算策略：');
+            debugLog.push('- 摩擦系数λ使用出口流速计算');
+            debugLog.push('- 其他所有计算（包括压降分项）使用入口流速');
+            debugLog.push('----------------------------------------');
+            let reactorFound = false;
+            let reactorLog = [];
+
+            for (const r of pipes) {
+                const name = r.children[0].textContent;
+                debugLog.push(`正在检查组件：${name}`);
+
+                // 查找反应器（不区分大小写）
+                if (name.toLowerCase().includes('反应器')) {
+                    reactorFound = true;
+                    reactorLog.push(`\n[找到反应器] ${name}`);
+
+                    // 获取反应器参数
+                    const n = val(r, 1);
+                    const d_mm = val(r, 2);
+                    const L = val(r, 3);
+
+                    // 验证反应器参数
+                    if (d_mm <= 0) throw new Error(`反应器${name}内径必须>0`);
+                    if (n <= 0) throw new Error(`反应器${name}数量必须>0`);
+                    if (L <= 0) throw new Error(`反应器${name}长度必须>0`);
+
+                    // 计算双流速（入口/出口）
+                    const d = d_mm / 1000; // 转换为米
+                    const { velocity: v_in, area } = calculateVelocity(Qin, d); // 入口流速（主要使用）
+                    const { velocity: v_out } = calculateVelocity(Qout, d);     // 出口流速（仅用于λ计算）
+
+                    reactorLog.push(`参数：数量n=${n}，内径d=${d_mm}mm（${d.toFixed(6)}m），长度L=${L}m`);
+                    reactorLog.push(`横截面积 A = π×d²/4 = ${area.toFixed(9)} m²`);
+                    reactorLog.push(`入口流速 v_in = Q_in / A = ${Qin.toFixed(9)} / ${area.toFixed(9)} = ${v_in.toFixed(6)} m/s（主要使用）`);
+                    reactorLog.push(`出口流速 v_out = Q_out / A = ${Qout.toFixed(9)} / ${area.toFixed(9)} = ${v_out.toFixed(6)} m/s（仅用于λ计算）`);
+
+                    // 计算摩擦系数λ（使用出口流速 - 关键修改点）
+                    reactorLog.push('\n【摩擦系数λ计算（使用出口流速）】');
+                    const lambda = GetLamda(d, v_out, rho, mu, reactorLog);
+
+                    // 转换流量单位为mL/min（用于k值计算）
+                    const Qin_mLmin = Qin_m3h * 60000;
+                    const Qout_mLmin = Qout_m3h * 60000;
+                    reactorLog.push(`\n流量转换：Q_in = ${Qin_mLmin.toFixed(2)} mL/min，Q_out = ${Qout_mLmin.toFixed(2)} mL/min`);
+
+                    // 计算k值
+                    const k = (Qout_mLmin - Qin_mLmin) * 4 / 60 / PI / Math.pow(d_mm, 2) / L ;
+                    reactorLog.push(`k值计算：k = ${k.toFixed(9)}`);
+
+                    // 计算压降各项（使用入口流速）
+                    const term1 = Math.pow(v_in, 2) * L;  // 使用入口流速
+                    const term2 = (1/3) * Math.pow(k, 2) * Math.pow(L, 3);
+                    const term3 = v_in * k * Math.pow(L, 2);  // 使用入口流速
+                    const dp = n * lambda * rho * (term1 + term2 + term3)/(2*d);
+
+                    // 记录计算过程
+                    reactorLog.push('\n【压降分项计算（使用入口流速）】');
+                    reactorLog.push(`  term1（v_in²L）= ${term1.toFixed(6)}`);
+                    reactorLog.push(`  term2（1/3 k²L³）= ${term2.toFixed(6)}`);
+                    reactorLog.push(`  term3（v_in×k×L²）= ${term3.toFixed(6)}`);
+                    reactorLog.push(`  三项总和 = ${(term1 + term2 + term3).toFixed(6)}`);
+                    reactorLog.push(`反应器总压降 = ${dp.toFixed(6)} Pa`);
+
+                    totalP = dp; // 仅使用反应器的压降
+                    break; // 找到反应器后退出循环
+                }
+            }
+
+            // 检查是否找到反应器
+            if (!reactorFound) {
+                throw new Error('未找到名称包含"反应器"的组件，请检查管路参数表');
+            }
+            debugLog.push(...reactorLog);
+        }
+
+        // 计算结果转换为kPa
+        const totalPkPa = totalP / 1000;
+        debugLog.push('\n\n【计算结果】');
+        debugLog.push(`总压降（Pa）：${totalP.toFixed(6)}`);
+        debugLog.push(`总压降（kPa）：${totalPkPa.toFixed(3)}`);
+
+        // 更新UI显示
+        dev.children[4].children[0].value = totalPkPa.toFixed(3);
+
+        // 计算误差
+        const measuredP = val(dev, 5);
+        if (measuredP > 0) {
+            const error = Math.abs((measuredP - totalPkPa) / measuredP);
+            dev.children[6].children[0].value = error.toFixed(4);
+            debugLog.push(`实测压降：${measuredP} kPa，误差：${(error * 100).toFixed(2)}%`);
+        } else {
+            dev.children[6].children[0].value = '';
+            debugLog.push('未输入实测压降，误差未计算');
+        }
+
+        debugLog.push('\n===== 计算完成 =====');
+        debugEl.innerHTML = debugLog.join('\n').replace(/λ/g, '<span class="highlight">λ</span>');
+
+    } catch (error) {
+        // 错误处理
+        debugLog.push(`\n===== 计算出错 =====`);
+        debugLog.push(`错误信息：${error.message}`);
+        debugEl.innerHTML = debugLog.join('\n');
+        alert(`计算错误：${error.message}`);
+    }
+}
+
+/* ---------- 重置表单函数 ---------- */
+function resetForm() {
+    // 重置装置参数
+    const devInputs = document.querySelectorAll('#tblDevice input');
+    devInputs.forEach(input => input.value = '');
+
+    // 重置管路参数为默认模板
+    loadPipesFromTemplate('h502');
+
+    // 重置选择框和调试信息
+    document.getElementById('deviceSelect').value = '';
+    document.getElementById('debugInfo').textContent = "请输入参数并点击计算按钮开始计算...";
+}
+
+/* ---------- 应用模板函数 ---------- */
+function applyTemplate() {
+    const sel = document.getElementById('deviceSelect').value;
+    if (!sel) {
+        alert('请先选择模板');
+        return;
+    }
+    const t = templates[sel];
+    const cells = document.querySelectorAll('#tblDevice input');
+    cells[0].value = t.rho;
+    cells[1].value = t.mu;
+    cells[2].value = t.Qin;
+    cells[3].value = t.Qout;
+
+    // 加载模板对应的管路参数
+    loadPipesFromTemplate(sel);
+}
+
+// 页面加载完成后初始化
+window.onload = init;
+</script>
+</body>
+</html>
