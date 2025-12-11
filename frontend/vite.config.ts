@@ -10,6 +10,27 @@ export default defineConfig({
       "@": path.resolve(__dirname, "src"),
     },
   },
+  // 开发服务器代理：将前端请求转发到本地 Django 后端 (开发时使用)
+  server: {
+    proxy: {
+      // 将 /analyze、/download 等 API 请求代理到后端
+      "/analyze": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+        secure: false,
+      },
+      "/download": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+        secure: false,
+      },
+      "/api": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+        secure: false,
+      },
+    },
+  },
   build: {
     outDir: path.resolve(
       __dirname,

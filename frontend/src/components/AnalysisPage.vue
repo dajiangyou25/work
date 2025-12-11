@@ -18,28 +18,60 @@
           </template>
           <el-form :model="formData" label-width="120px" size="small">
             <el-form-item label="直径 (m)">
-              <el-input-number v-model="formData.diameter" :step="0.0001" />
+              <el-input-number
+                v-model="formData.diameter"
+                :step="0.0001"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="长度 (m)">
-              <el-input-number v-model="formData.length" :step="0.01" />
+              <el-input-number
+                v-model="formData.length"
+                :step="0.01"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="传热系数 (W/(m²·K))">
-              <el-input-number v-model="formData.heat_trans_coef" :step="1" />
+              <el-input-number
+                v-model="formData.heat_trans_coef"
+                :step="1"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="冷却温度 (°C)">
-              <el-input-number v-model="formData.cooling_temp" :step="0.1" />
+              <el-input-number
+                v-model="formData.cooling_temp"
+                :step="0.1"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="密度 (kg/m³)">
-              <el-input-number v-model="formData.density" :step="1" />
+              <el-input-number
+                v-model="formData.density"
+                :step="1"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="比热容 (J/(kg·K))">
-              <el-input-number v-model="formData.scp" :step="1" />
+              <el-input-number
+                v-model="formData.scp"
+                :step="1"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="反应温度 (°C)">
-              <el-input-number v-model="formData.reaction_temp" :step="0.1" />
+              <el-input-number
+                v-model="formData.reaction_temp"
+                :step="0.1"
+                :controls="false"
+              />
             </el-form-item>
             <el-form-item label="体积流量 (mL/min)">
-              <el-input-number v-model="formData.vol_rate" :step="0.1" />
+              <el-input-number
+                v-model="formData.vol_rate"
+                :step="0.1"
+                :controls="false"
+              />
             </el-form-item>
           </el-form>
         </el-card>
@@ -69,22 +101,45 @@
             </div>
           </template>
           <el-form :model="formData" label-width="120px" size="small">
-            <el-form-item label="长度 (cm)">
-              <el-input
-                v-model="formData.x_data"
-                type="textarea"
-                :rows="3"
-                placeholder="空格分隔，如: 0 7 14 21 28"
-              />
+            <el-form-item label="数据点 (纵向表格)">
+              <div>
+                <el-table :data="dataPoints" size="small" style="width: 100%">
+                  <el-table-column prop="x" label="长度 (cm)">
+                    <template #default="{ row }">
+                      <el-input v-model.number="row.x" size="small" />
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="t" label="温度 (°C)">
+                    <template #default="{ row }">
+                      <el-input v-model.number="row.t" size="small" />
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="100">
+                    <template #default="{ $index }">
+                      <el-button
+                        type="text"
+                        @click="deleteDataRow($index)"
+                        size="small"
+                        >删除</el-button
+                      >
+                    </template>
+                  </el-table-column>
+                </el-table>
+
+                <div style="margin-top: 8px; display: flex; gap: 8px">
+                  <el-button type="primary" size="small" @click="addDataRow"
+                    >+ 添加数据行</el-button
+                  >
+                  <el-button
+                    type="default"
+                    size="small"
+                    @click="fillFromTextarea"
+                    >从原文本填充</el-button
+                  >
+                </div>
+              </div>
             </el-form-item>
-            <el-form-item label="温度 (°C)">
-              <el-input
-                v-model="formData.temp_data"
-                type="textarea"
-                :rows="3"
-                placeholder="空格分隔，如: -14.5 -12.8 -14.4"
-              />
-            </el-form-item>
+
             <el-form-item label="出口浓度 (mol/L)">
               <el-input
                 v-model="formData.conc_out"
@@ -93,6 +148,7 @@
                 placeholder="可选，空格分隔"
               />
             </el-form-item>
+
             <el-button
               :loading="isLoading"
               type="primary"
@@ -125,7 +181,36 @@ import { ElMessage } from "element-plus";
 import ReactionTable from "./ReactionTable.vue";
 import ResultCard from "./ResultCard.vue";
 import { submitAnalysis } from "../api";
-import { validateFormData, indexToLabel } from "../utils";
+import {
+  validateFormData,
+  indexToLabel,
+  parseSpaceDelimitedData,
+} from "../utils";
+
+// editable table of data points (x in cm, t in °C)
+const dataPoints = ref(
+  parseSpaceDelimitedData(formData.value.x_data).map((x, idx) => ({
+    x,
+    t: parseFloat(
+      formData.value.temp_data.split(/\s+/).filter(Boolean)[idx] || "0"
+    ),
+  }))
+);
+
+const addDataRow = () => {
+  dataPoints.value.push({ x: 0, t: 0 });
+};
+
+const deleteDataRow = (idx: number) => {
+  if (dataPoints.value.length <= 1) return;
+  dataPoints.value.splice(idx, 1);
+};
+
+const fillFromTextarea = () => {
+  const xs = parseSpaceDelimitedData(formData.value.x_data);
+  const ts = parseSpaceDelimitedData(formData.value.temp_data);
+  dataPoints.value = xs.map((x, idx) => ({ x, t: ts[idx] || 0 }));
+};
 
 interface Component {
   name: string;
@@ -199,6 +284,10 @@ const handleSubmit = async () => {
   try {
     errorMsg.value = "";
 
+    // 将 dataPoints 填回 formData 字符串字段，后端仍然期望空格分隔字符串
+    formData.value.x_data = dataPoints.value.map((r) => r.x).join(" ");
+    formData.value.temp_data = dataPoints.value.map((r) => r.t).join(" ");
+
     const validation = validateFormData(formData.value);
     if (!validation.valid) {
       errorMsg.value = validation.message || "参数验证失败";
@@ -254,7 +343,7 @@ const downloadResult = (filename: string) => {
 
 .main-content {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 2fr 1fr;
   gap: 24px;
 }
 

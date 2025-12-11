@@ -24,6 +24,7 @@
             :min="0"
             :step="0.1"
             size="small"
+            :controls="false"
           />
         </template>
       </el-table-column>
@@ -34,6 +35,7 @@
             :min="0"
             :step="0.1"
             size="small"
+            :controls="false"
           />
         </template>
       </el-table-column>
@@ -44,6 +46,7 @@
             :min="0"
             :step="0.01"
             size="small"
+            :controls="false"
           />
         </template>
       </el-table-column>

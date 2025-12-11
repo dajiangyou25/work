@@ -16,6 +16,8 @@ export const apiClient = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
+  // 开发时需要携带 Cookie（例如 Django 的 sessionid / csrftoken）
+  withCredentials: true,
 });
 
 /**
