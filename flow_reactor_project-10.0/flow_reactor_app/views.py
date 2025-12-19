@@ -1,16 +1,31 @@
+# reactor_app/views.py
+import os
+import sys
+
+# 添加这几行来确保Django环境正确初始化
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'flow_reactor_project.settings')
+
+# 必须在导入Django模块之前配置环境
+import django
+django.setup()
+
+# 然后再导入其他模块
 import json
 import math
 import numpy as np
 from scipy.optimize import differential_evolution, minimize
 from scipy.integrate import solve_ivp
 import logging
-import os
 from django.conf import settings
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.shortcuts import render
-from .models import ReactorData
+from .models import ReactorData  # 现在这个导入应该能正常工作了
 import datetime
+import uuid
+
+# 后续代码保持不变...
 
 # ==================== 配置日志和数据目录 ====================
 logger = logging.getLogger(__name__)
@@ -33,6 +48,7 @@ GAS_CONSTANT = 8.314  # J/(mol·K)
 AUTO_MAX_CANDIDATES = 8
 QUICK_DE_MAXITER = 15
 QUICK_DE_POPSIZE = 6
+AUTO_REFINE_TOPK = 3
 
 # 字段名-中文-单位映射
 FIELD_LABELS = {
@@ -50,13 +66,13 @@ FIELD_LABELS = {
 
 # ==================== 拟合参数范围 ====================
 DEFAULT_PARAM_RANGES = [
-    (10000000, 100000000000),  # kinetic_a (1/s)
+    (100000000, 100000000000000),  # kinetic_a (1/s)
     (20000, 80000),  # kinetic_e (J/mol)
     (-500000, -20000)  # enthalpy_change (J/mol)
 ]
 
 
-def generate_order_distributions(total_order, num_components=2, num_points=8):
+def generate_order_distributions(total_order, num_components=1, num_points=5):
     """生成组分反应级数分配组合（总级数固定）
 
     对于任意组件数，使用分维网格在 [0, total_order] 上生成候选分配，
@@ -66,11 +82,10 @@ def generate_order_distributions(total_order, num_components=2, num_points=8):
     total_order = float(total_order)
     num_points = max(2, int(num_points))
 
-    # 对于两个组分，直接线性分配
     if num_components == 2:
         n1_values = np.linspace(0, total_order, num_points)
-        return [[float(n1), float(total_order - n1)] for n1 in n1_values]
-
+        return [[round(float(n1), 2), round(float(total_order - n1), 2)] for n1 in n1_values]
+    
     # 对于多组分，递归生成网格（限制组合数量为 num_points^(n-1)）
     grids = [np.linspace(0, total_order, num_points) for _ in range(num_components - 1)]
 
@@ -80,9 +95,10 @@ def generate_order_distributions(total_order, num_components=2, num_points=8):
         if idx == num_components - 1:
             s = sum(partial)
             last = total_order - s
+            # 对于多组分情况
             if last >= -1e-8:
                 dist = partial + [float(max(0.0, last))]
-                distributions.append([float(x) for x in dist])
+                distributions.append([round(float(x), 2) for x in dist])
             return
         for v in grids[idx]:
             # 剪枝：若当前部分和已超过 total_order，跳过
@@ -92,6 +108,33 @@ def generate_order_distributions(total_order, num_components=2, num_points=8):
 
     rec_build(0, [])
     return distributions
+
+
+# ========== 进度文件工具 ==========
+def _progress_file_path(job_id):
+    safe = str(job_id)
+    return os.path.join(DATA_DIR, f"progress_{safe}.json")
+
+
+def write_progress(job_id, payload: dict):
+    try:
+        path = _progress_file_path(job_id)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(payload, f)
+    except Exception:
+        logger.exception("写入进度文件失败")
+
+
+def read_progress(job_id):
+    try:
+        path = _progress_file_path(job_id)
+        if not os.path.exists(path):
+            return None
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        logger.exception("读取进度文件失败")
+        return None
 
 
 # ==================== 反应器核心计算类 ====================
@@ -319,7 +362,7 @@ def objective(theta, x_data, temp_data, exit_conc_data, reactor):
                 conc_error = normalized_conc_error
 
         # ========== 总误差（加权组合） ==========
-        total_error = 0.5 * normalized_temp_error + 0.5 * conc_error
+        total_error = 0.5 * normalized_temp_error +0 * conc_error
         return total_error
 
     except Exception as e:
@@ -353,7 +396,7 @@ def save_fit_data(x_sim, T_sim, C_sim, input_data, filename=None):
             for key, (cn_name, unit) in FIELD_LABELS.items():
                 if key in input_data:
                     f.write(f"{cn_name} ({unit}): {input_data[key]}\n")
-            
+
             # 反应信息
             f.write("\n=== 反应组分信息 ===\n")
             f.write(f"组分: {[comp['name'] for comp in input_data['components']]}\n")
@@ -390,7 +433,6 @@ def save_fit_data(x_sim, T_sim, C_sim, input_data, filename=None):
         logger.error(f"保存拟合数据失败: {str(e)}")
         return None, None
 
-
 # ==================== 视图函数 ====================
 @csrf_exempt
 def analyze_reactor(request):
@@ -415,6 +457,9 @@ def analyze_reactor(request):
         # 初始化反应器
         try:
             auto_assign = input_data.get('auto_assign_orders', False)
+            # job id 用于进度回显，若前端未提供则生成一个
+            job_id = input_data.get('job_id') or str(uuid.uuid4())
+            write_progress(job_id, {'percent': 1, 'phase': 'start', 'message': '准备拟合'})
             reactor = FlowReactor(
                 diameter=input_data['diameter'],
                 length=input_data['length'],
@@ -430,6 +475,7 @@ def analyze_reactor(request):
                 use_stoich_constraint=auto_assign
             )
             logger.info(f"analyze_reactor: auto_assign_orders={auto_assign}, use_stoich_constraint={reactor.use_stoich_constraint}")
+            write_progress(job_id, {'percent': 2, 'phase': 'init', 'message': '反应器初始化完成'})
         except (ValueError, TypeError) as e:
             return JsonResponse({'success': False, 'error': f"参数格式错误: {str(e)}"}, status=400)
 
@@ -456,6 +502,7 @@ def analyze_reactor(request):
             if auto_assign and input_data.get('total_reaction_order') is not None:
                 total_order = float(input_data.get('total_reaction_order'))
                 distributions = generate_order_distributions(total_order, num_components=reactor.num_components, num_points=8)
+                write_progress(job_id, {'percent': 5, 'phase': 'generate_distributions', 'message': f'生成候选分配: {len(distributions)} 个'})
                 if not distributions:
                     return JsonResponse({'success': False, 'error': "无法生成反应级数分配，请检查总反应级数是否合理"}, status=400)
 
@@ -469,8 +516,9 @@ def analyze_reactor(request):
                 else:
                     sampled = distributions
 
-                # 快速筛选阶段：使用较低代数的DE对候选进行快速评估
-                for dist in sampled:
+                # 快速筛选阶段：使用较低代数的DE对候选进行快速评估，记录每个候选分数
+                scored = []  # list of tuples (dist, score)
+                for idx, dist in enumerate(sampled):
                     try:
                         reactor.reaction_orders = np.array(dist, dtype=np.float64)
                         de_result = differential_evolution(
@@ -494,44 +542,72 @@ def analyze_reactor(request):
                             method='powell',
                             options={'maxiter': int(MINIMIZE_MAXITER/10), 'ftol': 1e-4}
                         )
+                        score = float(local_result.fun) if local_result is not None else np.inf
+                        scored.append((dist, score))
+                        # 更新快速筛选进度
+                        try:
+                            pct = 10 + int(40 * (idx + 1) / max(1, len(sampled)))
+                            write_progress(job_id, {'percent': pct, 'phase': 'quick_scan', 'message': f'快速筛选 {idx+1}/{len(sampled)}'})
+                        except Exception:
+                            pass
+                    except Exception as e:
+                        logger.warning(f"快速筛选分配 {dist} 失败: {e}")
+                        scored.append((dist, np.inf))
+                        continue
+
+                # 选择 top-k 最佳候选进入精细拟合
+                scored_sorted = sorted(scored, key=lambda t: t[1])
+                topk = min(len(scored_sorted), AUTO_REFINE_TOPK)
+                if topk == 0 or scored_sorted[0][1] == np.inf:
+                    return JsonResponse({'success': False, 'error': "快速筛选未找到可行分配"}, status=500)
+
+                best_score = np.inf
+                best_result = None
+                best_dist = None
+
+                # 对 top-k 候选逐一进行完整拟合，选择最优
+                write_progress(job_id, {'percent': 55, 'phase': 'refine_start', 'message': f'开始对 top-{topk} 候选精细拟合'})
+                for j, (dist, quick_score) in enumerate(scored_sorted[:topk]):
+                    try:
+                        reactor.reaction_orders = np.array(dist, dtype=np.float64)
+                        de_result = differential_evolution(
+                            func=objective,
+                            bounds=DEFAULT_PARAM_RANGES,
+                            args=(x_data_raw, temp_data, exit_conc_data, reactor),
+                            strategy='best1bin',
+                            maxiter=DE_MAXITER,
+                            popsize=DE_POPSIZE,
+                            mutation=DE_MUTATION,
+                            recombination=DE_RECOMBINATION,
+                            tol=DE_TOL,
+                            seed=DE_SEED,
+                            updating='immediate',
+                            workers=1
+                        )
+                        local_result = minimize(
+                            fun=objective,
+                            x0=de_result.x,
+                            args=(x_data_raw, temp_data, exit_conc_data, reactor),
+                            method='powell',
+                            options={'maxiter': MINIMIZE_MAXITER, 'ftol': 1e-6}
+                        )
                         if local_result.fun < best_score:
                             best_score = local_result.fun
                             best_result = local_result
                             best_dist = dist
+                        # 更新精细拟合进度
+                        try:
+                            pct = 60 + int(35 * (j + 1) / max(1, topk))
+                            write_progress(job_id, {'percent': pct, 'phase': 'refine_scan', 'message': f'精细拟合 {j+1}/{topk}'})
+                        except Exception:
+                            pass
                     except Exception as e:
-                        logger.warning(f"快速筛选分配 {dist} 失败: {e}")
+                        logger.error(f"对候选 {dist} 进行完整拟合失败: {e}")
                         continue
 
-                if best_dist is None:
-                    return JsonResponse({'success': False, 'error': "快速筛选未找到可行分配"}, status=500)
-
-                # 对最佳候选进行完整的精细拟合（恢复原先DE参数）
-                try:
-                    reactor.reaction_orders = np.array(best_dist, dtype=np.float64)
-                    de_result = differential_evolution(
-                        func=objective,
-                        bounds=DEFAULT_PARAM_RANGES,
-                        args=(x_data_raw, temp_data, exit_conc_data, reactor),
-                        strategy='best1bin',
-                        maxiter=DE_MAXITER,
-                        popsize=DE_POPSIZE,
-                        mutation=DE_MUTATION,
-                        recombination=DE_RECOMBINATION,
-                        tol=DE_TOL,
-                        seed=DE_SEED,
-                        updating='immediate',
-                        workers=1
-                    )
-                    local_result = minimize(
-                        fun=objective,
-                        x0=de_result.x,
-                        args=(x_data_raw, temp_data, exit_conc_data, reactor),
-                        method='powell',
-                        options={'maxiter': MINIMIZE_MAXITER, 'ftol': 1e-6}
-                    )
-                except Exception as e:
-                    logger.error(f"对最佳候选 {best_dist} 进行完整拟合失败: {e}")
-                    return JsonResponse({'success': False, 'error': f"完整拟合失败: {e}"}, status=500)
+                if best_result is None or best_score == np.inf:
+                    write_progress(job_id, {'percent': 100, 'phase': 'failed', 'message': '所有候选拟合失败'})
+                    return JsonResponse({'success': False, 'error': "所有候选的完整拟合均失败"}, status=500)
 
                 if best_result is None or best_score == np.inf:
                     return JsonResponse({'success': False, 'error': "所有反应级数分配的拟合均失败"}, status=500)
@@ -543,6 +619,7 @@ def analyze_reactor(request):
 
             else:
                 # 普通流程：只拟合动力学参数（反应级数按前端输入或手动）
+                write_progress(job_id, {'percent': 10, 'phase': 'single_fit_start', 'message': '开始单次拟合'})
                 de_result = differential_evolution(
                     func=objective,
                     bounds=DEFAULT_PARAM_RANGES,
@@ -562,13 +639,15 @@ def analyze_reactor(request):
                     fun=objective,
                     x0=de_result.x,
                     args=(x_data_raw, temp_data, exit_conc_data, reactor),
-                    method='powell',
+                    method='L-BFGS-B',
                     options={'maxiter': MINIMIZE_MAXITER, 'ftol': 1e-6}
                 )
                 if local_result.fun == np.inf:
+                    write_progress(job_id, {'percent': 100, 'phase': 'failed', 'message': '拟合失败'})
                     return JsonResponse({'success': False, 'error': "拟合失败"}, status=500)
         except Exception as e:
             logger.error(f"拟合异常: {str(e)}")
+            write_progress(job_id, {'percent': 100, 'phase': 'error', 'message': f'拟合异常: {str(e)}'})
             return JsonResponse({'success': False, 'error': f"拟合失败: {str(e)}"}, status=500)
 
         # 计算结果
@@ -587,6 +666,12 @@ def analyze_reactor(request):
         # 生成模拟数据
         x_sim = np.linspace(0, reactor.length, 1000)
         x_sim, T_sim, C_sim = reactor.solve_temp(x_sim)
+
+        # 完成，写入 100%
+        try:
+            write_progress(job_id, {'percent': 100, 'phase': 'done', 'message': '拟合完成'})
+        except Exception:
+            pass
 
         # 计量比统计
         reactant_indices = [i for i, s in enumerate(reactor.stoichiometry) if s < 0]
@@ -688,6 +773,17 @@ def download_data(request, filename):
     except Exception as e:
         logger.error(f"下载失败: {str(e)}")
         return HttpResponse("下载失败", status=500)
+
+
+@csrf_exempt
+def progress_status(request, job_id):
+    """查询后台计算进度（GET）"""
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'error': '仅支持GET'}, status=405)
+    prog = read_progress(job_id)
+    if not prog:
+        return JsonResponse({'success': False, 'error': '无进度信息', 'percent': 0}, status=200)
+    return JsonResponse({'success': True, 'progress': prog, 'percent': prog.get('percent', 0), 'message': prog.get('message', '')}, status=200)
 
 
 def index(request):

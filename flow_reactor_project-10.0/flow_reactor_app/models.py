@@ -1,5 +1,8 @@
+# reactor_app/models.py
 from django.db import models
 import uuid
+
+# 确保这个文件名为 models.py（小写），且没有其他同名文件
 
 class ReactorData(models.Model):
     id = models.UUIDField(

@@ -1,0 +1,97 @@
+@csrf_exempt
+def analyze_reactor(request):
+    """反应器参数拟合核心接口（仅手动反应级数，单进程）"""
+    if request.method == 'GET':
+        # 历史记录查询
+        history = ReactorData.objects.all()[:HISTORY_LIMIT]
+        history_list = []
+        for record in history:
+            components = record.input_data.get('components', [])
+            comp_names = [c.get('name', f'组分{i+1}') for c in components]
+            history_list.append({
+                'id': record.id,
+                'timestamp': record.timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+                'brief': f"组分: {', '.join(comp_names)} | 温度点: {len(record.input_data.get('temp_data', '').split())}"
+            })
+        return JsonResponse({'success': True, 'history': history_list})
+
+    elif request.method == 'POST':
+        job_id = uuid.uuid4().hex
+        write_progress(job_id, {'status': 'running', 'progress': 0, 'message': '初始化计算'})
+        try:
+            # 1. 解析输入参数
+            data = json.loads(request.body)
+
+            # 2. 实验数据转换（单位统一）
+            x_data = np.array([float(x) / 100 for x in data['x_data'].split()])  # cm → m
+            temp_data = np.array([float(t) + 273.15 for t in data['temp_data'].split()])  # °C → K
+            conc_out_data = np.array([float(c) for c in data['conc_out'].split()]) if data.get('conc_out') else None
+
+            # 3. 数据验证
+            if len(x_data) != len(temp_data):
+                raise ValueError("长度数据与温度数据点数不匹配")
+            if conc_out_data is not None and len(conc_out_data) != len(data['components']):
+                raise ValueError("出口浓度点数与组分数不匹配")
+            if len(data['reaction_orders']) != len(data['components']):
+                raise ValueError("反应级数数量与组分数不匹配")
+
+            # 4. 初始化反应器
+            reactor_params = {
+                'diameter': data['diameter'],
+                'length': data['length'],
+                'heat_trans_coef': data['heat_trans_coef'],
+                'cooling_temp': data['cooling_temp'],
+                'density': data['density'],
+                'scp': data['scp'],
+                'reaction_temp': data['reaction_temp'],
+                'vol_rate': data['vol_rate'],
+                'components': data['components'],
+                'stoichiometry': data['stoichiometry'],
+                'reaction_orders': data['reaction_orders'],
+                'use_stoich_constraint': data.get('use_stoich_constraint', True),
+            }
+            reactor = FlowReactor(**reactor_params)
+
+            write_progress(job_id, {'status': 'running', 'progress': 20, 'message': '开始参数优化'})
+
+            # 5. 定义目标函数（使用可序列化包装器）
+            obj_wrapper = ObjectiveWrapper(reactor, x_data, temp_data, conc_out_data)
+
+            # 6. 两阶段优化：快速筛选 + 精细拟合（单进程）
+            # 第一阶段：差分进化（全局搜索，单进程）
+            de_result = differential_evolution(
+                obj_wrapper,
+                DEFAULT_PARAM_RANGES,
+                maxiter=DE_MAXITER,
+                popsize=DE_POPSIZE,
+                mutation=DE_MUTATION,
+                recombination=DE_RECOMBINATION,
+                tol=DE_TOL,
+                seed=42,
+                updating='immediate',
+                workers=WORKERS  # 单进程，解决Django多进程问题
+            )
+            write_progress(job_id, {'status': 'running', 'progress': 60, 'message': '快速优化完成，开始精细拟合'})
+
+            # 第二阶段：Nelder-Mead（局部精细搜索）
+            refine_result = minimize(
+                obj_wrapper,
+                de_result.x,
+                method='Nelder-Mead',
+                options={'maxiter': MINIMIZE_MAXITER, 'xtol': 1e-3, 'ftol': 1e-3}
+            )
+
+            # 验证优化结果
+            if not refine_result.success:
+                raise RuntimeError(f"参数优化失败: {refine_result.message}")
+
+            // 修复变量引用错误：使用 refine_result.x 而不是未定义的 best_params
+            best_pre_exponential = refine_result.x[0]  # 预指数因子
+            best_activation_energy = refine_result.x[1]  # 激活能
+            best_enthalpy = refine_result.x[2]  # 反应焓变
+            best_error = refine_result.fun
+            best_orders = reactor.reaction_orders
+
+            write_progress(job_id, {'status': 'running', 'progress': 80, 'message': '生成最终结果'})
+
+            // ... existing code ...
