@@ -362,7 +362,7 @@ def objective(theta, x_data, temp_data, exit_conc_data, reactor):
                 conc_error = normalized_conc_error
 
         # ========== 总误差（加权组合） ==========
-        total_error = 0.5 * normalized_temp_error +0 * conc_error
+        total_error = 0.5 * normalized_temp_error +0.5 * conc_error
         return total_error
 
     except Exception as e:
