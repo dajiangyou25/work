@@ -66,9 +66,9 @@ FIELD_LABELS = {
 
 # ==================== 拟合参数范围 ====================
 DEFAULT_PARAM_RANGES = [
-    (100000000, 100000000000000),  # kinetic_a (1/s)
+    (1e7, 1e12),  # kinetic_a (1/s)
     (20000, 80000),  # kinetic_e (J/mol)
-    (-500000, -20000)  # enthalpy_change (J/mol)
+    (-500000, -0)  # enthalpy_change (J/mol)
 ]
 
 
