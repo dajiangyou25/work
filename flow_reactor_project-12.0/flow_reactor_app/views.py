@@ -1,6 +1,4 @@
 import os
-import sys
-import django
 import json
 import math
 import numpy as np
@@ -8,386 +6,561 @@ from scipy.optimize import differential_evolution, minimize
 from scipy.integrate import solve_ivp
 import logging
 from django.conf import settings
-from django.http import JsonResponse, HttpResponse, FileResponse
+from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.shortcuts import render
-from .models import ReactorData
+from typing import List, Dict, Tuple, Optional, Any
+from dataclasses import dataclass, field
 import datetime
-import uuid
 
-# ==================== 配置 ====================
+# 配置日志
 logger = logging.getLogger(__name__)
-DATA_DIR = os.path.join(settings.BASE_DIR, 'data')
-os.makedirs(DATA_DIR, exist_ok=True)
 
-# 常量
-HISTORY_LIMIT = 30
-DE_MAXITER = 200          # 增加迭代次数以避免局部最优
-DE_POPSIZE = 20           # 增大种群规模提高全局搜索能力
-DE_MUTATION = (0.5, 1.5)  # 扩大变异范围
-DE_RECOMBINATION = 0.8    # 提高重组率
-DE_TOL = 0.001            # 提高收敛精度
-DE_SEED = 42
-MINIMIZE_MAXITER = 2000
-MIN_CONCENTRATION = 1e-8
-GAS_CONSTANT = 8.314
+# 优化算法核心参数
+DE_MAXITER = 30          # 差分进化最大迭代次数
+DE_POPSIZE = 15          # 差分进化种群规模
+DE_MUTATION = (0.5, 1.1) # 差分进化变异系数范围
+DE_RECOMBINATION = 0.7   # 差分进化重组概率
+DE_TOL = 0.1             # 差分进化收敛容差
+DE_SEED = 42             # 随机种子
 
-# 字段标签映射
-FIELD_LABELS = {
-    'diameter': ('直径', '米 (m)'),
-    'length': ('长度', '米 (m)'),
-    'heat_trans_coef': ('传热系数', '瓦/(平方米·开尔文) (W/(m²·K))'),
-    'cooling_temp': ('冷却温度', '摄氏度 (°C)'),
-    'density': ('密度', '千克/立方米 (kg/m³)'),
-    'scp': ('比热容', '焦/(千克·开尔文) (J/(kg·K))'),
-    'reaction_temp': ('反应温度', '摄氏度 (°C)'),
-    'vol_rate': ('体积流量', '毫升/分钟 (mL/min)'),
-    'x_data': ('长度数据', '厘米 (cm)'),
-    'temp_data': ('温度数据', '摄氏度 (°C)'),
-}
+MINIMIZE_MAXITER = 200   # 局部优化最大迭代次数
+LOCAL_OPT_STARTS = 2     # 多起点局部优化起始点数
 
-# 参数范围
+# ODE求解器高精度参数
+RTOL = 1e-9              # 相对容差
+ATOL = 1e-12             # 绝对容差
+GAS_CONSTANT = 8.314     # 气体常数 (J/(mol·K))
+
+# 动力学参数默认优化范围
 DEFAULT_PARAM_RANGES = [
-    (1E7, 1E11),      # 动力学指前因子 (1/s)
-    (20000, 80000),   # 活化能 (J/mol)
-    (-500000, 0)      # 反应焓变 (J/mol)
+    (7, 1E11),    # 指前因子 (1/s)
+    (10000, 80000),  # 活化能 (J/mol)
+    (-1e6, 0)        # 反应焓变 (J/mol)
 ]
 
+# ===================== 核心数据结构 =====================
+@dataclass
+class UnitNumber:
+    """单位数值类 - 核心单位转换功能"""
+    value: float
+    unit: str = 'unknown'
+    
+    @classmethod
+    def create_number(cls, value: Any, default_unit: str = 'unknown') -> 'UnitNumber':
+        """创建UnitNumber实例"""
+        if value is None:
+            return cls(0.0, default_unit)
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict):
+            return cls(value.get('value', 0.0), value.get('unit', default_unit))
+        try:
+            return cls(float(value), default_unit)
+        except (ValueError, TypeError):
+            return cls(0.0, default_unit)
+    
+    def to_dict(self) -> dict:
+        """转换为字典"""
+        return {'value': self.value, 'unit': self.unit}
+    
+    def convert_unit(self, target_unit: str) -> 'UnitNumber':
+        """核心单位转换逻辑"""
+        unit_converters = {
+            'm': {'cm': 100, 'mm': 1000},
+            'cm': {'m': 0.01, 'mm': 10},
+            'mm': {'m': 0.001, 'cm': 0.1},
+            'mL/min': {'m^3/s': 1e-6/60, 'L/h': 0.06},
+            'm^3/s': {'mL/min': 6e7, 'L/h': 3600},
+            'degC': {'K': 273.15},
+            'K': {'degC': -273.15}
+        }
+        
+        if self.unit == target_unit:
+            return self
+        
+        if self.unit in unit_converters and target_unit in unit_converters[self.unit]:
+            factor = unit_converters[self.unit][target_unit]
+            return UnitNumber(self.value * factor, target_unit)
+        
+        logger.warning(f"不支持的单位转换: {self.unit} -> {target_unit}")
+        return self
 
-# ========== 进度工具 ==========
-def _progress_file_path(job_id):
-    return os.path.join(DATA_DIR, f"progress_{job_id}.json")
+@dataclass
+class DataColumn:
+    """数据列类 - 存储沿程分布数据"""
+    name: str
+    label: str
+    unit: str
+    data: List[Any] = field(default_factory=list)
+    
+    def to_dict(self) -> dict:
+        return {
+            'name': self.name,
+            'label': self.label,
+            'unit': self.unit,
+            'data': self.data
+        }
+    
+    @classmethod
+    def create_column(cls, name: str, label: str, unit: str, data: List[Any] = None) -> 'DataColumn':
+        return cls(name, label, unit, data or [])
 
-def write_progress(job_id, payload: dict):
-    try:
-        with open(_progress_file_path(job_id), 'w', encoding='utf-8') as f:
-            json.dump(payload, f)
-    except Exception:
-        logger.exception("写入进度失败")
+class ToDictMixin:
+    """基础序列化混合类"""
+    def to_dict(self) -> dict:
+        result = {}
+        for attr in dir(self):
+            if not attr.startswith('_') and not callable(getattr(self, attr)):
+                value = getattr(self, attr)
+                if isinstance(value, (UnitNumber, DataColumn)):
+                    result[attr] = value.to_dict()
+                elif isinstance(value, list) and value and isinstance(value[0], (UnitNumber, DataColumn, ToDictMixin)):
+                    result[attr] = [item.to_dict() for item in value]
+                elif isinstance(value, ToDictMixin):
+                    result[attr] = value.to_dict()
+                elif isinstance(value, (int, float, str, bool, list, dict, tuple)):
+                    result[attr] = value
+        return result
 
-def read_progress(job_id):
-    try:
-        path = _progress_file_path(job_id)
-        if not os.path.exists(path):
-            return None
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
-        logger.exception("读取进度失败")
-        return None
+@dataclass
+class ReactionComponent(ToDictMixin):
+    """反应组分类 - 存储组分基本信息"""
+    name: str
+    conc: UnitNumber
+    is_reactant: bool = False
+    stoichiometric_ratio: float = 1.0
+    reaction_order: float = 1.0
+    
+    @classmethod
+    def from_dict(cls, data: dict) -> 'ReactionComponent':
+        return cls(
+            name=data.get('name', ''),
+            conc=UnitNumber.create_number(data.get('conc', 0.0), 'mol/L'),
+            is_reactant=data.get('is_reactant', False),
+            stoichiometric_ratio=data.get('stoichiometric_ratio', 1.0),
+            reaction_order=data.get('reaction_order', 1.0)
+        )
 
+@dataclass
+class KineticParams(ToDictMixin):
+    """动力学参数类"""
+    pre_exponential_factor: UnitNumber = field(default_factory=lambda: UnitNumber(0.0, '1/s'))
+    activation_energy: UnitNumber = field(default_factory=lambda: UnitNumber(0.0, 'J/mol'))
+    enthalpy_change: UnitNumber = field(default_factory=lambda: UnitNumber(0.0, 'J/mol'))
+    
+    @classmethod
+    def from_array(cls, array: List[float]) -> 'KineticParams':
+        """从优化结果数组创建实例"""
+        return cls(
+            pre_exponential_factor=UnitNumber(array[0], '1/s'),
+            activation_energy=UnitNumber(array[1], 'J/mol'),
+            enthalpy_change=UnitNumber(array[2], 'J/mol')
+        )
 
-# ==================== 反应器核心计算类 ====================
+@dataclass
+class ReactorConfig(ToDictMixin):
+    """反应器配置类"""
+    diameter: UnitNumber = field(default_factory=lambda: UnitNumber(0.01, 'm'))
+    length: UnitNumber = field(default_factory=lambda: UnitNumber(1.0, 'm'))
+    heat_transfer_coef: UnitNumber = field(default_factory=lambda: UnitNumber(50.0, 'W/(m²·K)'))
+    cooling_temp: UnitNumber = field(default_factory=lambda: UnitNumber(25.0, 'degC'))
+    density: UnitNumber = field(default_factory=lambda: UnitNumber(1000.0, 'kg/m³'))
+    specific_heat: UnitNumber = field(default_factory=lambda: UnitNumber(4186.0, 'J/(kg·K)'))
+    inlet_temp: UnitNumber = field(default_factory=lambda: UnitNumber(30.0, 'degC'))
+    volume_flow_rate: UnitNumber = field(default_factory=lambda: UnitNumber(10.0, 'mL/min'))
+    components: List[ReactionComponent] = field(default_factory=list)
+
+@dataclass
+class ReactorSimulationResult(ToDictMixin):
+    """反应器模拟结果类"""
+    config: ReactorConfig
+    kinetic_params: KineticParams
+    position_data: DataColumn
+    temp_data: DataColumn
+    conc_data: List[DataColumn]
+    conversion_data: List[DataColumn]
+    exit_concentrations: List[UnitNumber]
+    conversion_rates: List[Tuple[str, float]]
+    timestamp: datetime.datetime = field(default_factory=datetime.datetime.now)
+
+# ===================== 反应器核心计算类 =====================
 class FlowReactor:
-    """流动反应器ODE求解器 """
-
-    def __init__(self, diameter, length, heat_trans_coef, cooling_temp, density, scp,
-                 reaction_temp, vol_rate, components, stoichiometry, reaction_orders):
-        # 基础参数
-        self.diameter = float(diameter)
-        self.length = float(length)
-        self.heat_trans_coef = float(heat_trans_coef)
-        self.cooling_temp = float(cooling_temp)
-        self.density = float(density)
-        self.scp = float(scp)
-        self.reaction_temp = float(reaction_temp)
-        self.vol_rate = float(vol_rate)
-
-        # 反应参数
-        self.components = components
-        self.num_components = len(components)
-        self.stoichiometry = np.array(stoichiometry, dtype=np.float64)
-        self.reaction_orders = np.array(reaction_orders, dtype=np.float64)
-        self.initial_concs = np.array([c.get('conc', 0.0) for c in components], dtype=np.float64)
-
-        # 拟合参数
-        self.kinetic_a = None
-        self.kinetic_e = None
-        self.enthalpy_change = None
-
+    """流动反应器核心计算类"""
+    def __init__(self, config: ReactorConfig):
+        self.config = config
+        self.kinetic_params: Optional[KineticParams] = None
+        
+        # 单位标准化
+        self._convert_to_si_units()
+        # 衍生参数计算
+        self._calculate_derived_parameters()
+        # 反应体系初始化
+        self._initialize_reaction_system()
+    
+    def _convert_to_si_units(self) -> None:
+        """转换为国际单位制"""
+        self.config.diameter = self.config.diameter.convert_unit('m')
+        self.config.length = self.config.length.convert_unit('m')
+        self.cooling_temp_k = self.config.cooling_temp.convert_unit('K').value
+        self.inlet_temp_k = self.config.inlet_temp.convert_unit('K').value
+        self.volume_flow_rate_si = self.config.volume_flow_rate.convert_unit('m^3/s').value
+    
+    def _calculate_derived_parameters(self) -> None:
+        """计算衍生物理参数"""
         # 几何参数
-        self.area = math.pi * (self.diameter / 2) ** 2  # 横截面积 (m²)
-        self.volume = self.area * self.length  # 总体积 (m³)
+        self.cross_section_area = math.pi * (self.config.diameter.value / 2) ** 2
+        self.reactor_volume = self.cross_section_area * self.config.length.value
+        
+        # 流体力学参数
+        self.inlet_velocity = self.volume_flow_rate_si / self.cross_section_area
+        
+        # 传热参数
+        self.heat_transfer_const = 4 * self.config.heat_transfer_coef.value / self.config.diameter.value
+        self.temp_change_const = 1 / (self.config.density.value * self.config.specific_heat.value * self.inlet_velocity)
+    
+    def _initialize_reaction_system(self) -> None:
+        """初始化反应体系参数"""
+        self.reactants = [comp for comp in self.config.components if comp.is_reactant]
+        self.products = [comp for comp in self.config.components if not comp.is_reactant]
+        
+        # 参考组分（第一个反应物）
+        self.ref_component = self.reactants[0] if self.reactants else self.config.components[0]
+        
+        # 数组化参数（便于计算）
+        self.stoichiometry = np.array([comp.stoichiometric_ratio for comp in self.config.components], dtype=np.float64)
+        self.reaction_orders = np.array([comp.reaction_order for comp in self.config.components], dtype=np.float64)
+        self.initial_concentrations = np.array([comp.conc.value for comp in self.config.components], dtype=np.float64)
+        
+        # 反应物计量比取负
+        for i, comp in enumerate(self.config.components):
+            if comp.is_reactant and self.stoichiometry[i] > 0:
+                self.stoichiometry[i] = -abs(self.stoichiometry[i])
+    
+    def _reaction_ode(self, x: float, y: List[float]) -> List[float]:
+        """反应器核心ODE方程"""
+        if not self.kinetic_params:
+            raise ValueError("动力学参数未设置")
+        
+        T = y[0]      # 温度 (K)
+        C = y[1:]     # 浓度数组 (mol/L)
+        
+        # 阿伦尼乌斯反应速率常数
+        k = self.kinetic_params.pre_exponential_factor.value * np.exp(
+            -self.kinetic_params.activation_energy.value / (GAS_CONSTANT * T)
+        )
+        
+        # 反应速率计算
+        reaction_rate = k * np.prod(C ** self.reaction_orders)
+        reaction_rate = max(reaction_rate, 0.0)  # 非负约束
+        
+        # 热平衡计算
+        enthalpy = abs(self.kinetic_params.enthalpy_change.value)
+        q_reaction = enthalpy * reaction_rate * 1000  # 反应放热
+        q_wall = self.heat_transfer_const * (self.cooling_temp_k - T)  # 壁面传热
+        q_total = q_reaction + q_wall
+        
+        # 温度变化率
+        dT_dx = q_total * self.temp_change_const
 
-        # 流速常数预计算
-        self._vol_rate_m3_s = self.vol_rate * 1e-6 / 60
-        self._flow_velocity_const = 4 * self._vol_rate_m3_s / (math.pi * self.diameter ** 2)
+        # 浓度变化率
+        dC_dx = np.zeros_like(C, dtype=np.float64)
+        for i in range(len(C)):
+            dC_dx[i] = self.stoichiometry[i] * reaction_rate / self.inlet_velocity
 
-    def solve_temp(self, x_output):
-        """求解温度浓度分布"""
-        def reactor_ode(x, y):
-            concs = y[:-1]
-            T = y[-1]
-            v = self._flow_velocity_const
+        return [dT_dx] + dC_dx.tolist()
+    
+    def solve_reactor_profile(self, num_points: int = 200) -> ReactorSimulationResult:
+        """求解反应器沿程分布"""
+        if not self.kinetic_params:
+            raise ValueError("必须先设置动力学参数")
+        
+        # 计算位置点
+        x_output = np.linspace(0, self.config.length.value, num_points)
+        
+        # 初始条件
+        y0 = [self.inlet_temp_k] + self.initial_concentrations.tolist()
+        
+        # ODE求解
+        sol = solve_ivp(
+            self._reaction_ode,
+            [0, self.config.length.value],
+            y0,
+            method='LSODA',
+            t_eval=x_output,
+            dense_output=False,
+            rtol=RTOL,
+            atol=ATOL
+        )
+        
+        if not sol.success:
+            raise RuntimeError(f"ODE求解失败: {sol.message}")
+        
+        # 结果提取
+        x_output = sol.t
+        T_sim_k = sol.y[0]
+        C_sim = sol.y[1:].T
+        T_sim_c = T_sim_k - 273.15  # 转换为°C
+        
+        # 结果处理
+        conversion_rates = []
+        conc_data_columns = []
+        conversion_columns = []
+        
+        for i, comp in enumerate(self.config.components):
+            # 浓度数据列
+            conc_col = DataColumn.create_column(
+                name=f"CONC_{comp.name}",
+                label=f"{comp.name} Concentration",
+                unit="mol/L",
+                data=C_sim[:, i].tolist()
+            )
+            conc_data_columns.append(conc_col)
+            
+            # 转化率计算（仅反应物）
+            if comp.is_reactant:
+                initial_conc = self.initial_concentrations[i]
+                if initial_conc == 0:
+                    conversion = [0.0] * len(x_output)
+                else:
+                    conversion = [(initial_conc - c) / initial_conc * 100 for c in C_sim[:, i]]
+                
+                conv_col = DataColumn.create_column(
+                    name=f"CONV_{comp.name}",
+                    label=f"{comp.name} Conversion",
+                    unit="%",
+                    data=conversion
+                )
+                conversion_columns.append(conv_col)
+                conversion_rates.append((comp.name, conversion[-1]))
+        
+        # 位置和温度数据列
+        position_col = DataColumn.create_column('POS', "Position", "m", x_output.tolist())
+        temp_col = DataColumn.create_column('TEMP', "Temperature", "degC", T_sim_c.tolist())
+        
+        # 出口浓度
+        exit_concentrations = [
+            UnitNumber(C_sim[-1, i], "mol/L") for i in range(len(self.config.components))
+        ]
+        
+        return ReactorSimulationResult(
+            config=self.config,
+            kinetic_params=self.kinetic_params,
+            position_data=position_col,
+            temp_data=temp_col,
+            conc_data=conc_data_columns,
+            conversion_data=conversion_columns,
+            exit_concentrations=exit_concentrations,
+            conversion_rates=conversion_rates
+        )
 
-            # 反应速率计算（基于反应级数）
-            k = self.kinetic_a * np.exp(-self.kinetic_e / (GAS_CONSTANT * T))
-            concs = np.maximum(concs, MIN_CONCENTRATION)
-            reaction_rate = k * np.prod(concs ** self.reaction_orders)
-            reaction_rate = max(reaction_rate, 0)
-
-            # 浓度变化（基于化学计量比）
-            # dC_i/dx = ν_i * (1/v) * r
-            # 其中：ν_i 是化学计量系数，r 是反应速率
-            dC_dx = self.stoichiometry * reaction_rate / v
-
-            # 温度变化
-            # heat_reaction = -1000 * r * ΔH (单位：J/(m³·s))
-            # 1000转换：mol/(m³·s) → mol/(L·s)，因为ΔH通常用kJ/mol表示
-            heat_reaction = -1000 * reaction_rate * self.enthalpy_change
-            heat_cooling = 4 * self.heat_trans_coef * (T - (self.cooling_temp + 273.15)) / self.diameter
-            dTdx = (heat_reaction - heat_cooling) / (self.density * self.scp * v)
-
-            return list(dC_dx) + [dTdx]
-
-        y0 = list(self.initial_concs) + [self.reaction_temp + 273.15]
-        sol = solve_ivp(reactor_ode, [0, self.length], y0, method='LSODA', t_eval=x_output, dense_output=True)
-
-        return sol.t, sol.y[-1], sol.y[:-1].T
-
-    def get_exit_concentration(self):
-        """获取出口浓度"""
-        _, _, C_exit = self.solve_temp(np.array([self.length]))
-        return C_exit[0]
-
-
-# ==================== 优化目标函数 ====================
-def objective(theta, x_data, temp_data, exit_conc_data, reactor):
-    """优化目标：温度和浓度误差加权（改进版）"""
-    reactor.kinetic_a, reactor.kinetic_e, reactor.enthalpy_change = theta
-
+# ===================== 优化算法核心 =====================
+def objective_function(theta: List[float], x_data: np.ndarray, temp_data: np.ndarray,
+                      exit_conc_data: Optional[np.ndarray], reactor: FlowReactor) -> float:
+    """目标函数：计算拟合误差"""
     try:
-        x_sim, T_sim, C_sim = reactor.solve_temp(x_data)
-        if T_sim is None or C_sim is None:
-            return np.inf
-
+        # 设置动力学参数
+        reactor.kinetic_params = KineticParams.from_array(theta)
+        
+        # 模拟计算
+        result = reactor.solve_reactor_profile(num_points=len(x_data))
+        
+        # 温度误差（归一化）
+        T_sim_raw = result.temp_data.data
+        temp_errors = (temp_data - T_sim_raw) ** 2
+        temp_error_sum = np.sum(temp_errors)
+        
         epsilon = 1e-12
-
-        # 温度误差计算（使用R²和RMSE组合）
-        temp_data_K = np.array(temp_data) + 273.15
-        T_sim_arr = np.array(T_sim)
+        temp_range = np.max(temp_data) - np.min(temp_data) + epsilon
+        normalized_temp_error = temp_error_sum / (temp_range ** 2)
         
-        # R²计算
-        ss_res = np.sum((temp_data_K - T_sim_arr) ** 2)
-        ss_tot = np.sum((temp_data_K - np.mean(temp_data_K)) ** 2)
-        r2_temp = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
-        
-        # RMSE
-        rmse_temp = np.sqrt(np.mean((temp_data_K - T_sim_arr) ** 2))
-        
-        # 归一化
-        temp_range = np.max(temp_data_K) - np.min(temp_data_K) + epsilon
-        normalized_temp_error = rmse_temp / temp_range
-
-        # 浓度误差计算
+        # 浓度误差（仅反应物）
         conc_error = 0.0
         if exit_conc_data is not None and len(exit_conc_data) > 0:
-            exit_conc_sim = C_sim[-1]
-            exit_conc_actual = np.array(exit_conc_data)
-            reactant_indices = [i for i, s in enumerate(reactor.stoichiometry) if s < 0]
+            exit_conc_sim = [conc.value for conc in result.exit_concentrations]
+            reactant_indices = [i for i, comp in enumerate(reactor.config.components) if comp.is_reactant]
             
             if reactant_indices:
-                first_reactant_idx = reactant_indices[0]
-                actual_conc = exit_conc_actual[first_reactant_idx]
-                
-                if actual_conc > 0:
-                    # 使用相对误差
-                    rel_err = np.abs((exit_conc_sim[first_reactant_idx] - actual_conc) / actual_conc)
-                    conc_error = rel_err
-
-        # 改进的权重分配
-        # 如果有浓度数据，给予更多权重
+                sim_concs = np.array([exit_conc_sim[i] for i in reactant_indices])
+                actual_concs = np.array([exit_conc_data[i] for i in reactant_indices])
+                rel_errors = np.abs((sim_concs - actual_concs) / (actual_concs + epsilon))
+                conc_error = np.mean(rel_errors)
+        
+        # 加权总误差
         weight_temp = 0.7 if exit_conc_data is None else 0.5
         weight_conc = 0.3 if exit_conc_data is None else 0.5
         
         return weight_temp * normalized_temp_error + weight_conc * conc_error
-
-    except Exception:
+    
+    except Exception as e:
+        logger.warning(f"目标函数计算异常: {str(e)}")
         return np.inf
 
-
-def multi_start_fitting(objective_func, bounds, x_data, temp_data, exit_conc_data, reactor, num_starts=5):
-    """多起点局部优化，避免局部最优"""
-    best_result = None
-    best_score = np.inf
-    
-    for i in range(num_starts):
-        # 随机初始点
-        x0 = np.random.uniform(
-            [b[0] for b in bounds],
-            [b[1] for b in bounds]
-        )
-        
+def local_optimization_task(x0, bounds, x_data, temp_data, exit_conc_data, reactor):
+    """单起点局部优化"""
+    try:
         result = minimize(
-            fun=objective_func,
+            fun=objective_function,
             x0=x0,
             args=(x_data, temp_data, exit_conc_data, reactor),
             method='L-BFGS-B',
             bounds=bounds,
-            options={'maxiter': 2000, 'ftol': 1e-8}
+            options={'maxiter': MINIMIZE_MAXITER, 'ftol': 1e-6, 'gtol': 1e-6}
         )
-        
-        if result.fun < best_score:
+        return result if result.success else None
+    except Exception as e:
+        logger.warning(f"局部优化失败: {str(e)}")
+        return None
+
+def multi_start_optimization(objective_func, bounds, x_data, temp_data,
+                            exit_conc_data, reactor, num_starts=LOCAL_OPT_STARTS) -> Optional[Any]:
+    """多起点局部优化"""
+    best_result = None
+    best_score = np.inf
+    
+    # 生成初始点
+    initial_points = []
+    for i in range(num_starts):
+        if i == 0:
+            x0 = np.array([b[0] + (b[1] - b[0]) * 0.3 for b in bounds])
+        elif i == 1:
+            x0 = np.array([b[0] + (b[1] - b[0]) * 0.7 for b in bounds])
+        else:
+            x0 = np.random.uniform([b[0] for b in bounds], [b[1] for b in bounds], size=len(bounds))
+        initial_points.append(x0)
+    
+    # 串行执行优化
+    for x0 in initial_points:
+        result = local_optimization_task(x0, bounds, x_data, temp_data, exit_conc_data, reactor)
+        if result is not None and result.fun < best_score:
             best_score = result.fun
             best_result = result
     
     return best_result
 
-
-def adaptive_parameter_ranges(input_data, initial_ranges):
-    """根据输入数据自适应调整参数范围"""
-    
-    # 分析温度数据范围
-    temp_data = np.array(list(map(float, filter(None, input_data['temp_data'].split()))))
-    temp_range = np.max(temp_data) - np.min(temp_data)
-    
-    # 分析长度数据
-    x_data = np.array(list(map(float, filter(None, input_data['x_data'].split()))))
-    
-    # 根据温度范围调整焓变范围
-    estimated_delta_H = temp_range * 1000
-    new_enthalpy_range = (
-        max(-500000, -estimated_delta_H * 5),
-        min(0, -estimated_delta_H * 0.5)
-    )
-    
-    # 调整活化能范围
-    avg_temp = np.mean(temp_data) + 273.15  # K
-    new_activation_range = (
-        max(10000, avg_temp * 10),
-        min(100000, avg_temp * 100)
-    )
-    
-    return [
-        initial_ranges[0],  # 指前因子保持不变
-        new_activation_range,
-        new_enthalpy_range
-    ]
-
-
-# ==================== 工具函数 ====================
-def validate_input(data):
-    """验证输入数据完整性"""
+# ===================== 输入验证 =====================
+def validate_input_data(data: dict) -> Tuple[bool, str]:
+    """输入数据验证"""
     required_fields = [
         'diameter', 'length', 'heat_trans_coef', 'cooling_temp', 'density', 'scp',
-        'reaction_temp', 'vol_rate', 'components', 'stoichiometry', 'reaction_orders',
-        'x_data', 'temp_data'
+        'reaction_temp', 'vol_rate', 'components', 'x_data', 'temp_data'
     ]
-    return all(field in data for field in required_fields)
-
-
-def save_fit_data(x_sim, T_sim, C_sim, input_data, filename=None):
-    """保存拟合结果到文件"""
-    if not filename:
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"reactor_fit_{timestamp}.txt"
-    file_path = os.path.join(DATA_DIR, filename)
-
+    
+    # 检查必填字段
+    missing_fields = [field for field in required_fields if field not in data]
+    if missing_fields:
+        return False, f"缺少必填参数: {', '.join(missing_fields)}"
+    
     try:
-        with open(file_path, 'w', encoding='utf-8') as f:
-            # 输入参数
-            f.write("=== 反应器输入参数 ===\n")
-            for key, (cn_name, unit) in FIELD_LABELS.items():
-                if key in input_data:
-                    f.write(f"{cn_name} ({unit}): {input_data[key]}\n")
+        # 数值验证
+        numeric_fields = ['diameter', 'length', 'heat_trans_coef', 'cooling_temp',
+                         'density', 'scp', 'reaction_temp', 'vol_rate']
+        for field in numeric_fields:
+            val = float(data[field])
+            if val <= 0 and field not in ['cooling_temp', 'reaction_temp']:
+                return False, f"{field}必须大于0，当前值: {val}"
+        
+        # 组分验证
+        components = data.get('components', [])
+        if not components:
+            return False, "必须至少指定一个反应组分"
+        
+        for i, comp in enumerate(components):
+            if not isinstance(comp, dict) or 'name' not in comp:
+                return False, f"第{i+1}个组分数据格式错误，必须包含'name'字段"
+            if 'conc' not in comp:
+                return False, f"组分'{comp.get('name')}'缺少浓度数据"
+            float(comp['conc'])
+        
+        # 数据长度验证
+        x_data = list(map(float, filter(None, data['x_data'].split())))
+        temp_data = list(map(float, filter(None, data['temp_data'].split())))
+        if len(x_data) != len(temp_data):
+            return False, f"位置数据点数({len(x_data)})与温度数据点数({len(temp_data)})不匹配"
+        if len(x_data) < 2:
+            return False, "数据点数过少，至少需要2个数据点"
+        
+        # 出口浓度验证
+        if 'conc_out' in data and data['conc_out']:
+            conc_out = list(map(float, filter(None, data['conc_out'].split())))
+            if len(conc_out) != len(components):
+                return False, f"出口浓度数据点数({len(conc_out)})与组分数({len(components)})不匹配"
+        
+        return True, ""
+    except (ValueError, TypeError) as e:
+        return False, f"参数格式错误: {str(e)}"
 
-            # 反应信息
-            f.write("\n=== 反应组分信息 ===\n")
-            f.write(f"组分: {[comp['name'] for comp in input_data['components']]}\n")
-            f.write(f"化学计量比: {input_data['stoichiometry']}\n")
-            f.write(f"反应级数: {input_data['reaction_orders']}\n")
-
-            # 反应物统计
-            reactant_indices = [i for i, s in enumerate(input_data['stoichiometry']) if s < 0]
-            total_reaction_order = sum(input_data['reaction_orders'][i] for i in reactant_indices)
-            f.write(f"总反应级数: {total_reaction_order}\n")
-
-            f.write("\n=== 计量比统计 ===\n")
-            reactant_names = [input_data['components'][i]['name'] for i in reactant_indices]
-            reactant_stoich = [-input_data['stoichiometry'][i] for i in reactant_indices]
-            product_indices = [i for i, s in enumerate(input_data['stoichiometry']) if s > 0]
-            product_names = [input_data['components'][i]['name'] for i in product_indices]
-            product_stoich = [input_data['stoichiometry'][i] for i in product_indices]
-            f.write(f"反应物: {list(zip(reactant_names, reactant_stoich))}\n")
-            f.write(f"产物: {list(zip(product_names, product_stoich))}\n")
-
-            # 拟合数据
-            f.write("\n=== 拟合结果数据 ===\n")
-            header = ["长度(cm)", "温度(°C)"] + [f"{comp['name']}(mol/L)" for comp in input_data['components']]
-            f.write("\t".join(header) + "\n")
-            for x, T, *Cs in zip(x_sim, T_sim, *C_sim.T):
-                row = [f"{x * 100:.4f}", f"{T - 273.15:.4f}"] + [f"{c:.6f}" for c in Cs]
-                f.write("\t".join(row) + "\n")
-
-        logger.info(f"拟合数据已保存: {file_path}")
-        return str(filename), str(file_path)
-    except Exception as e:
-        logger.error(f"保存拟合数据失败: {str(e)}")
-        return None, None
-
-
-# ==================== 视图函数 ====================
+# ===================== 核心API视图 =====================
+# ===================== 核心API视图 =====================
 @csrf_exempt
 def analyze_reactor(request):
-    """核心接口：参数拟合(POST) / 历史查询(GET)"""
+    """反应器分析核心接口 - 12.0版本保留核心计算功能"""
     if request.method == 'POST':
+        # 1. 解析输入
         try:
-            input_data = json.loads(request.body)
-        except json.JSONDecodeError:
-            return JsonResponse({'success': False, 'error': "JSON格式错误"}, status=400)
-
-        if not validate_input(input_data):
-            return JsonResponse({'success': False, 'error': "缺少必填参数"}, status=400)
-
-        # 初始化反应器
+            input_json = json.loads(request.body)
+        except json.JSONDecodeError as e:
+            logger.error(f"JSON解析错误: {str(e)}")
+            return JsonResponse({'success': False, 'error': f"JSON格式错误: {str(e)}"}, status=400)
+        
+        # 2. 数据验证
+        is_valid, err_msg = validate_input_data(input_json)
+        if not is_valid:
+            logger.warning(f"输入验证失败: {err_msg}")
+            return JsonResponse({'success': False, 'error': err_msg}, status=400)
+        
+        # 3. 构建反应器配置
         try:
-            job_id = input_data.get('job_id') or str(uuid.uuid4())
-            write_progress(job_id, {'percent': 1, 'phase': 'start', 'message': '准备拟合'})
-
-            reactor = FlowReactor(
-                diameter=input_data['diameter'],
-                length=input_data['length'],
-                heat_trans_coef=input_data['heat_trans_coef'],
-                cooling_temp=input_data['cooling_temp'],
-                density=input_data['density'],
-                scp=input_data['scp'],
-                reaction_temp=input_data['reaction_temp'],
-                vol_rate=input_data['vol_rate'],
-                components=input_data['components'],
-                stoichiometry=input_data['stoichiometry'],
-                reaction_orders=input_data['reaction_orders']
+            components = []
+            for comp_data in input_json['components']:
+                is_reactant = comp_data.get('is_reactant', False)
+                stoich_ratio = float(comp_data.get('stoichiometric_ratio', 1.0))
+                
+                if 'is_reactant' not in comp_data:
+                    is_reactant = stoich_ratio < 0
+                
+                components.append(ReactionComponent(
+                    name=comp_data['name'],
+                    conc=UnitNumber.create_number(comp_data['conc'], 'mol/L'),
+                    is_reactant=is_reactant,
+                    stoichiometric_ratio=abs(stoich_ratio),
+                    reaction_order=float(comp_data.get('reaction_order', 1.0))
+                ))
+            
+            reactor_config = ReactorConfig(
+                diameter=UnitNumber.create_number(input_json.get('diameter'), 'm'),
+                length=UnitNumber.create_number(input_json.get('length'), 'm'),
+                heat_transfer_coef=UnitNumber.create_number(input_json.get('heat_trans_coef'), 'W/(m²·K)'),
+                cooling_temp=UnitNumber.create_number(input_json.get('cooling_temp'), 'degC'),
+                density=UnitNumber.create_number(input_json.get('density'), 'kg/m³'),
+                specific_heat=UnitNumber.create_number(input_json.get('scp'), 'J/(kg·K)'),
+                inlet_temp=UnitNumber.create_number(input_json.get('reaction_temp'), 'degC'),
+                volume_flow_rate=UnitNumber.create_number(input_json.get('vol_rate'), 'mL/min'),
+                components=components
             )
-            write_progress(job_id, {'percent': 20, 'phase': 'init', 'message': '反应器初始化完成'})
-        except (ValueError, TypeError) as e:
-            return JsonResponse({'success': False, 'error': f"参数格式错误: {str(e)}"}, status=400)
-
-        # 处理实验数据
+            
+            reactor = FlowReactor(reactor_config)
+        except Exception as e:
+            logger.error(f"反应器初始化失败: {str(e)}", exc_info=True)
+            return JsonResponse({'success': False, 'error': f"参数处理错误: {str(e)}"}, status=400)
+        
+        # 4. 数据预处理
         try:
-            x_data_raw = np.array(list(map(float, filter(None, input_data['x_data'].split())))) / 100
-            temp_data = np.array(list(map(float, filter(None, input_data['temp_data'].split()))))
-
-            if len(x_data_raw) != len(temp_data):
-                return JsonResponse({'success': False, 'error': f"数据长度不匹配"}, status=400)
-
+            x_data_raw = np.array(list(map(float, filter(None, input_json['x_data'].split())))) / 100  # cm转m
+            temp_data = np.array(list(map(float, filter(None, input_json['temp_data'].split()))))
+            
             exit_conc_data = None
-            if 'conc_out' in input_data and input_data['conc_out']:
-                exit_conc_data = list(map(float, filter(None, input_data['conc_out'].split())))
-                if len(exit_conc_data) != reactor.num_components:
-                    return JsonResponse({'success': False, 'error': "出口浓度数量不匹配"}, status=400)
-        except ValueError as e:
+            if 'conc_out' in input_json and input_json['conc_out']:
+                exit_conc_data = np.array(list(map(float, filter(None, input_json['conc_out'].split()))))
+        except Exception as e:
+            logger.error(f"数据预处理失败: {str(e)}", exc_info=True)
             return JsonResponse({'success': False, 'error': f"数据格式错误: {str(e)}"}, status=400)
-
-        # 参数拟合（优化版）
+        
+        # 5. 参数拟合
         try:
-            write_progress(job_id, {'percent': 30, 'phase': 'fit_start', 'message': '开始参数拟合'})
-            
-            # 自适应参数范围
-            adaptive_ranges = adaptive_parameter_ranges(input_data, DEFAULT_PARAM_RANGES)
-            
-            # 差分进化算法全局搜索
+            # 差分进化全局搜索
             de_result = differential_evolution(
-                func=objective,
-                bounds=adaptive_ranges,
+                func=objective_function,
+                bounds=DEFAULT_PARAM_RANGES,
                 args=(x_data_raw, temp_data, exit_conc_data, reactor),
                 strategy='best1bin',
                 maxiter=DE_MAXITER,
@@ -397,254 +570,252 @@ def analyze_reactor(request):
                 tol=DE_TOL,
                 seed=DE_SEED,
                 updating='immediate',
-                workers=1
+                workers=1,
+                polish=False
             )
-            write_progress(job_id, {'percent': 70, 'phase': 'de_done', 'message': '全局搜索完成'})
             
             # 多起点局部优化
-            local_result = multi_start_fitting(
-                objective, 
-                adaptive_ranges, 
-                x_data_raw, 
-                temp_data, 
-                exit_conc_data, 
-                reactor,
-                num_starts=3
+            local_result = multi_start_optimization(
+                objective_function,
+                DEFAULT_PARAM_RANGES,
+                x_data_raw,
+                temp_data,
+                exit_conc_data,
+                reactor
             )
-            write_progress(job_id, {'percent': 90, 'phase': 'local_done', 'message': '局部优化完成'})
             
-            if local_result.fun == np.inf:
-                write_progress(job_id, {'percent': 100, 'phase': 'failed', 'message': '拟合失败'})
-                return JsonResponse({'success': False, 'error': "拟合失败"}, status=500)
-        except Exception as e:
-            logger.error(f"拟合异常: {str(e)}")
-            write_progress(job_id, {'percent': 100, 'phase': 'error', 'message': f'拟合异常: {str(e)}'})
-            return JsonResponse({'success': False, 'error': f"拟合失败: {str(e)}"}, status=500)
-
-        # 计算结果
-        reactor.kinetic_a = local_result.x[0]
-        reactor.kinetic_e = local_result.x[1]
-        reactor.enthalpy_change = local_result.x[2]
-
-        exit_conc = reactor.get_exit_concentration()
-        conversion_rates = []
-        for i in range(reactor.num_components):
-            if reactor.stoichiometry[i] < 0:
-                initial_conc = reactor.components[i]['conc']
-                conv = (initial_conc - exit_conc[i]) / initial_conc * 100
-                conversion_rates.append((reactor.components[i]['name'], conv))
-
-        # 生成模拟数据（1000个点，用于积分计算）
-        x_sim = np.linspace(0, reactor.length, 1000)
-        x_sim, T_sim, C_sim = reactor.solve_temp(x_sim)
-
-        # ==============================================
-        # 修正：焓变对比计算（避免循环依赖）
-        # ==============================================
-        enthalpy_comparison = {}
-        try:
-            # 1. 计算沿反应器长度的反应速率分布（mol/(m³·s)）
-            reaction_rate_arr = []
-            for i in range(len(x_sim)):
-                T = T_sim[i]
-                concs = C_sim[i]
-                # 计算反应速率常数k
-                k = reactor.kinetic_a * np.exp(-reactor.kinetic_e / (GAS_CONSTANT * T))
-                # 浓度钳位（避免负数值）
-                concs_clamped = np.maximum(concs, MIN_CONCENTRATION)
-                # 计算反应速率（基于反应级数）
-                r = k * np.prod(concs_clamped ** reactor.reaction_orders)
-                reaction_rate_arr.append(max(r, 0))
-            reaction_rate_arr = np.array(reaction_rate_arr)
-
-            # 2. 基于温度梯度计算实际焓变（避免循环依赖）
-            # 从ODE方程：dT/dx = (heat_reaction - heat_cooling) / (density * scp * v)
-            # 其中：heat_reaction = -1000 * reaction_rate * delta_H_actual
-            # 推导：delta_H_actual = - (dT/dx * density * scp * v + heat_cooling) / (1000 * reaction_rate)
-            
-            reactor_area = reactor.area  # 横截面积（m²）
-            v = reactor._flow_velocity_const  # 流速
-            
-            # 计算温度梯度 dT/dx
-            dT_dx = np.gradient(T_sim, x_sim)
-            
-            # 计算冷却功率密度
-            T_K = T_sim
-            T_cooling_K = reactor.cooling_temp + 273.15
-            heat_cooling_density = 4 * reactor.heat_trans_coef * (T_K - T_cooling_K) / reactor.diameter  # W/m³
-            
-            # 计算局部实际焓变（避免除零）
-            heat_reaction_density = reactor.density * reactor.scp * v * dT_dx + heat_cooling_density
-            delta_H_local = -heat_reaction_density / (1000 * reaction_rate_arr + 1e-20)  # J/mol
-            
-            # 过滤异常值并计算平均值
-            valid_indices = (reaction_rate_arr > 1e-12) & (np.abs(delta_H_local) < 1e6)
-            if np.sum(valid_indices) > 0:
-                delta_H_actual = np.mean(delta_H_local[valid_indices])
+            # 选择最优结果
+            if local_result and local_result.success:
+                optimal_params = local_result.x
+                final_score = local_result.fun
             else:
-                delta_H_actual = reactor.enthalpy_change  # 回退到拟合值
+                if de_result.success:
+                    optimal_params = de_result.x
+                    final_score = de_result.fun
+                else:
+                    return JsonResponse({'success': False, 'error': "优化算法未收敛，请检查数据质量"}, status=500)
             
-            # 3. 计算总放热功率和反应摩尔量（用于显示）
-            total_heat_power = np.trapz(heat_reaction_density * reactor_area, x_sim)  # W
+            if np.isinf(final_score) or np.isnan(final_score):
+                return JsonResponse({'success': False, 'error': "拟合失败，建议调整参数范围"}, status=500)
             
-            # 计算反应物一的反应摩尔量（基于化学计量比）
-            reactant_indices = [i for i, s in enumerate(reactor.stoichiometry) if s < 0]
-            if reactant_indices:
-                first_reactant_idx = reactant_indices[0]
-                first_reactant_stoich = -reactor.stoichiometry[first_reactant_idx]
-                # 反应物一的反应速率 = 反应速率 × 化学计量系数
-                reactant1_reaction_rate = reaction_rate_arr * first_reactant_stoich
-                reacted_mol_per_s = np.trapz(reactant1_reaction_rate * reactor_area, x_sim)
-            else:
-                reacted_mol_per_s = 0.0
-
-            # 4. 计算相对误差（百分比）
-            delta_H_fit = reactor.enthalpy_change
-            relative_error = abs((delta_H_actual - delta_H_fit) / delta_H_fit) * 100
-
-            # 组装对比结果
-            enthalpy_comparison = {
-                "status": "success",
-                "fitted_enthalpy": f"{delta_H_fit:.0f} J/mol",  # 拟合焓变
-                "actual_enthalpy": f"{delta_H_actual:.0f} J/mol",  # 实际推导焓变
-                "relative_error": f"{relative_error:.2f}%",  # 相对误差
-                "total_heat_power": f"{total_heat_power:.2f} W",  # 总放热功率
-                "reactant1_reacted_mol_per_s": f"{reacted_mol_per_s:.6e} mol/s",  # 反应物一反应速率
-                "notes": (
-                    "1. 实际焓变基于温度梯度和冷却功率计算，避免循环依赖；\n"
-                    "2. 总放热功率基于实际温度变化推导；\n"
-                    "3. 反应摩尔量考虑了化学计量比系数；\n"
-                    "4. 放热反应的焓变为负值，数值越负放热越多；\n"
-                    "5. 相对误差<5%说明拟合结果可靠性高"
-                )
-            }
-
         except Exception as e:
-            enthalpy_comparison = {
-                "status": "failed",
-                "error": str(e),
-                "fitted_enthalpy": f"{reactor.enthalpy_change:.0f} J/mol" if reactor.enthalpy_change else "N/A"
-            }
-
-        # ==============================================
-        # 结束新增逻辑
-        # ==============================================
-
-        write_progress(job_id, {'percent': 100, 'phase': 'done', 'message': '拟合完成'})
-
-        # 计量比统计
-        reactant_indices = [i for i, s in enumerate(reactor.stoichiometry) if s < 0]
-        product_indices = [i for i, s in enumerate(reactor.stoichiometry) if s > 0]
-        reactant_stoich = [reactor.stoichiometry[i] for i in reactant_indices]
-        product_stoich = [reactor.stoichiometry[i] for i in product_indices]
-        total_reaction_order = sum(reactor.reaction_orders[i] for i in reactant_indices)
-
-        # 保存文件
-        saved_filename, saved_path = save_fit_data(x_sim, T_sim, C_sim, input_data)
-
-        # 组装结果（新增 enthalpy_comparison 字段）
-        result_data = {
-            'pre_exponential_factor': f"{reactor.kinetic_a:.2e} 1/s",
-            'activation_energy': f"{reactor.kinetic_e:.0f} J/mol",
-            'enthalpy_change': f"{reactor.enthalpy_change:.0f} J/mol",
-            'calculation_mode': 'CRP',
-            'components': reactor.components,
-            'stoichiometry': reactor.stoichiometry.tolist(),
-            'stoichiometry_info': {
-                'reactants': [reactor.components[i]['name'] for i in reactant_indices],
-                'reactant_stoich': [-s for s in reactant_stoich],
-                'products': [reactor.components[i]['name'] for i in product_indices],
-                'product_stoich': list(product_stoich),
-            },
-            'reaction_orders': reactor.reaction_orders.tolist(),
-            'total_reaction_order': total_reaction_order,
-            'exit_concentration': [f"{c:.6f} mol/L" for c in exit_conc],
-            'conversion_rate': [f"{name}: {conv:.2f}%" for name, conv in conversion_rates],
-            'saved_filename': saved_filename,
-            'saved_path': saved_path,
-            'input_data': input_data,
-            'x_sim': x_sim.tolist(),
-            'T_sim': T_sim.tolist(),
-            'C_sim': C_sim.tolist(),
-            # 新增：焓变对比结果
-            'enthalpy_comparison': enthalpy_comparison
-        }
-
-        # 保存到数据库
-        ReactorData.objects.create(input_data=input_data, result_data=result_data)
-
-        return JsonResponse({'success': True, 'result': result_data}, status=200)
-
-    elif request.method == 'GET':
+            logger.error(f"参数拟合失败: {str(e)}", exc_info=True)
+            return JsonResponse({'success': False, 'error': f"拟合过程出错: {str(e)}"}, status=500)
+        
+        # 6. 生成结果
         try:
-            history = ReactorData.objects.all().order_by('-timestamp')[:HISTORY_LIMIT]
-            history_list = [{
-                'id': str(record.id),
-                'timestamp': record.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-                'input_data': record.input_data,
-                'result_data': record.result_data,
-                'brief': f"转化率: {record.result_data.get('conversion_rate', ['N/A'])[0]} | {record.timestamp.strftime('%m-%d %H:%M')}"
-            } for record in history]
-            return JsonResponse({'success': True, 'history': history_list, 'count': len(history_list)}, status=200)
+            reactor.kinetic_params = KineticParams.from_array(optimal_params)
+            simulation_result = reactor.solve_reactor_profile(num_points=200)
+            
+            response_data = {
+                'success': True,
+                'result': {
+                    'kinetic_params': simulation_result.kinetic_params.to_dict(),
+                    'conversion_rates': [
+                        {'component': name, 'conversion': f"{conv:.2f}%"}
+                        for name, conv in simulation_result.conversion_rates
+                    ],
+                    'exit_concentrations': [
+                        {'component': comp.name, 'concentration': conc.to_dict()}
+                        for comp, conc in zip(simulation_result.config.components, simulation_result.exit_concentrations)
+                    ],
+                    'profile_data': {
+                        'position': simulation_result.position_data.to_dict(),
+                        'temperature': simulation_result.temp_data.to_dict(),
+                        'concentrations': [col.to_dict() for col in simulation_result.conc_data],
+                        'conversions': [col.to_dict() for col in simulation_result.conversion_data]
+                    }
+                }
+            }
+            
+            return JsonResponse(response_data, status=200)
         except Exception as e:
-            logger.error(f"查询历史失败: {str(e)}")
-            return JsonResponse({'success': False, 'error': "获取历史记录失败"}, status=500)
-
-    return JsonResponse({'success': False, 'error': "不支持的HTTP方法"}, status=405)
-
-
-@csrf_exempt
-def delete_history(request, record_id):
-    """删除单条历史记录"""
-    if request.method != 'POST':
-        return JsonResponse({'success': False, 'error': "仅支持POST"}, status=405)
-
-    try:
-        ReactorData.objects.filter(id=record_id).delete()
-        return JsonResponse({'success': True, 'message': "已删除"}, status=200)
-    except Exception as e:
-        logger.error(f"删除失败: {str(e)}")
-        return JsonResponse({'success': False, 'error': "删除失败"}, status=500)
-
+            logger.error(f"结果生成失败: {str(e)}", exc_info=True)
+            return JsonResponse({'success': False, 'error': f"结果处理出错: {str(e)}"}, status=500)
+    
+    else:
+        return JsonResponse({'success': False, 'error': "仅支持POST方法"}, status=405)
 
 @csrf_exempt
-def clear_history(request):
-    """清空所有历史记录"""
-    if request.method != 'POST':
-        return JsonResponse({'success': False, 'error': "仅支持POST"}, status=405)
-
-    try:
-        ReactorData.objects.all().delete()
-        return JsonResponse({'success': True, 'message': "已清空"}, status=200)
-    except Exception as e:
-        logger.error(f"清空失败: {str(e)}")
-        return JsonResponse({'success': False, 'error': "清空失败"}, status=500)
-
-
-def download_data(request, filename):
-    """下载拟合结果数据文件"""
-    file_path = os.path.join(DATA_DIR, filename)
-    if not os.path.exists(file_path):
-        return HttpResponse("文件不存在", status=404)
-
-    try:
-        return FileResponse(open(file_path, 'rb'), as_attachment=True, filename=filename)
-    except Exception as e:
-        logger.error(f"下载失败: {str(e)}")
-        return HttpResponse("下载失败", status=500)
-
-
-@csrf_exempt
-def progress_status(request, job_id):
-    """查询后台计算进度"""
-    if request.method != 'GET':
-        return JsonResponse({'success': False, 'error': '仅支持GET'}, status=405)
-    prog = read_progress(job_id)
-    if not prog:
-        return JsonResponse({'success': False, 'error': '无进度信息', 'percent': 0}, status=200)
-    return JsonResponse({'success': True, 'progress': prog, 'percent': prog.get('percent', 0), 'message': prog.get('message', '')}, status=200)
-
+def inverse_kinetics(request):
+    """反推动力学参数API - 12.0版本保留核心计算功能"""
+    if request.method == 'POST':
+        try:
+            input_json = json.loads(request.body)
+            
+            # 验证必需字段
+            required_fields = ['reactor', 'solution', 'reaction', 'chemicals']
+            for field in required_fields:
+                if field not in input_json:
+                    return JsonResponse({'success': False, 'error': f"缺少必需字段: {field}"}, status=400)
+            
+            solution = input_json['solution']
+            if 'exp_position' not in solution or 'exp_temp' not in solution:
+                return JsonResponse({'success': False, 'error': "缺少实验数据"}, status=400)
+            
+            # 转换实验数据
+            exp_position = np.array(solution['exp_position'])
+            exp_temp = np.array(solution['exp_temp'])
+            
+            if len(exp_position) != len(exp_temp) or len(exp_position) < 3:
+                return JsonResponse({'success': False, 'error': "实验数据不匹配或过少"}, status=400)
+            
+            # 构建反应器配置
+            components = []
+            for chem in input_json['chemicals']:
+                reaction_comp = None
+                for kin in input_json['reaction']['kinetics']:
+                    for comp in kin['components']:
+                        if comp['chemical']['uid'] == chem['uid']:
+                            reaction_comp = comp
+                            break
+                    if reaction_comp:
+                        break
+                
+                if reaction_comp:
+                    conc = next((x['concentration']['value'] for x in solution['inlet_components']
+                                if x['chemical']['uid'] == chem['uid']), 0.0)
+                    components.append({
+                        'name': chem['label'],
+                        'conc': conc,
+                        'is_reactant': reaction_comp['type'] == 'Reactant',
+                        'stoichiometric_ratio': float(reaction_comp.get('stoichiometric_ratio', 1.0)),
+                        'reaction_order': float(reaction_comp.get('reaction_order', 1.0))
+                    })
+            
+            # 创建反应器
+            stoichiometry = [c['stoichiometric_ratio'] * (-1 if c['is_reactant'] else 1) for c in components]
+            reaction_orders = [c['reaction_order'] for c in components]
+            
+            reactor_config = ReactorConfig(
+                diameter=UnitNumber.create_number(input_json['reactor']['diameter']['value'], 'm'),
+                length=UnitNumber.create_number(input_json['reactor']['length']['value'], 'm'),
+                heat_transfer_coef=UnitNumber.create_number(input_json['reactor']['heat_transfer_coeff']['value'], 'W/(m²·K)'),
+                cooling_temp=UnitNumber.create_number(solution['wall_temp']['value'], 'degC'),
+                density=UnitNumber.create_number(input_json['reactor'].get('density', {'value': 1000})['value'], 'kg/m³'),
+                specific_heat=UnitNumber.create_number(input_json['reactor'].get('specific_heat', {'value': 4186})['value'], 'J/(kg·K)'),
+                inlet_temp=UnitNumber.create_number(solution['inlet_temp']['value'], 'degC'),
+                volume_flow_rate=UnitNumber.create_number(solution['inlet_flow_rate']['value'], 'm^3/s'),
+                components=[ReactionComponent(
+                    name=comp['name'],
+                    conc=UnitNumber.create_number(comp['conc'], 'mol/L'),
+                    is_reactant=comp['is_reactant'],
+                    stoichiometric_ratio=comp['stoichiometric_ratio'],
+                    reaction_order=comp['reaction_order']
+                ) for comp in components]
+            )
+            
+            reactor = FlowReactor(reactor_config)
+            
+            # 出口浓度数据
+            exit_conc_data = None
+            if 'exp_concentrations' in solution and solution['exp_concentrations']:
+                conc_list = []
+                for chem_uid, conc_array in solution['exp_concentrations'].items():
+                    if isinstance(conc_array, list) and len(conc_array) > 0:
+                        conc_list.append(conc_array[-1])
+                if conc_list:
+                    exit_conc_data = np.array(conc_list)
+            
+            # 参数拟合
+            de_result = differential_evolution(
+                func=objective_function,
+                bounds=DEFAULT_PARAM_RANGES,
+                args=(exp_position, exp_temp, exit_conc_data, reactor),
+                strategy='best1bin',
+                maxiter=DE_MAXITER,
+                popsize=DE_POPSIZE,
+                mutation=DE_MUTATION,
+                recombination=DE_RECOMBINATION,
+                tol=DE_TOL,
+                seed=DE_SEED,
+                updating='immediate',
+                workers=1,
+                polish=False
+            )
+            
+            local_result = multi_start_optimization(
+                objective_function,
+                DEFAULT_PARAM_RANGES,
+                exp_position,
+                exp_temp,
+                exit_conc_data,
+                reactor
+            )
+            
+            if local_result and local_result.success:
+                optimal_params = local_result.x
+                residual = local_result.fun
+            else:
+                optimal_params = de_result.x
+                residual = de_result.fun
+            
+            # 生成拟合曲线
+            reactor.kinetic_params = KineticParams.from_array(optimal_params)
+            fit_result = reactor.solve_reactor_profile(num_points=200)
+            
+            # 准备返回数据
+            response_data = {
+                'success': True,
+                'optimized_params': [{
+                    'A': optimal_params[0],
+                    'E': optimal_params[1],
+                    'H': optimal_params[2],
+                    'n': {comp.name: comp.reaction_order for comp in reactor.config.components if comp.is_reactant}
+                }],
+                'residual': float(residual),
+                'fit_curve': {
+                    'position': fit_result.position_data.data,
+                    'temperature': fit_result.temp_data.data,
+                    'concentrations': {col.name.replace('CONC_', ''): col.data for col in fit_result.conc_data}
+                },
+                'experimental_data': {
+                    'position': exp_position.tolist(),
+                    'temperature': exp_temp.tolist(),
+                    'concentrations': solution.get('exp_concentrations', {})
+                }
+            }
+            
+            return JsonResponse(response_data, status=200)
+            
+        except Exception as e:
+            logger.error(f"反推参数失败: {str(e)}", exc_info=True)
+            return JsonResponse({'success': False, 'error': f"反推过程出错: {str(e)}"}, status=500)
+    
+    return JsonResponse({'success': False, 'error': "仅支持POST方法"}, status=405)
 
 def index(request):
-    """渲染主页模板"""
-    return render(request, 'index.html')
+    """主页视图 - 简化版本，只提供核心功能"""
+    from django.shortcuts import render
+    
+    # 默认配置数据
+    default_config = {
+        'diameter': '0.01',
+        'length': '1.0',
+        'heat_trans_coef': '50',
+        'cooling_temp': '25',
+        'density': '1000',
+        'scp': '4186',
+        'reaction_temp': '30',
+        'vol_rate': '10',
+        'x_data': '0 20 40 60 80 100',
+        'temp_data': '30 38 45 49 51 52',
+        'components': [
+            {
+                'name': 'A',
+                'conc': '1.0',
+                'is_reactant': True,
+                'stoichiometric_ratio': '1.0',
+                'reaction_order': '1.0'
+            },
+            {
+                'name': 'B',
+                'conc': '0.0',
+                'is_reactant': False,
+                'stoichiometric_ratio': '1.0',
+                'reaction_order': '0.0'
+            }
+        ]
+    }
+    
+    return render(request, 'index.html', {'default_config': default_config})

@@ -18,7 +18,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'reactor_app',  # 添加这一行
+    'flow_reactor_app',  # 添加这一行
 ]
 
 # 中间件

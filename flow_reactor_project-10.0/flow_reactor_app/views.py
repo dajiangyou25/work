@@ -1,4 +1,4 @@
-# reactor_app/views.py
+# flow_reactor_app/views.py
 import os
 import sys
 
@@ -659,7 +659,7 @@ def analyze_reactor(request):
         conversion_rates = []
         for i in range(reactor.num_components):
             if reactor.stoichiometry[i] < 0:
-                initial_conc = reactor.components[i]['conc']
+                initial_conc = float(reactor.components[i]['conc'])
                 conv = (initial_conc - exit_conc[i]) / initial_conc * 100
                 conversion_rates.append((reactor.components[i]['name'], conv))
 
@@ -788,4 +788,18 @@ def progress_status(request, job_id):
 
 def index(request):
     """渲染主页模板"""
-    return render(request, 'index.html')
+    # 默认配置数据
+    default_data = {
+        'diameter': '0.01',
+        'length': '1.0',
+        'heat_trans_coef': '50',
+        'cooling_temp': '25',
+        'density': '1000',
+        'scp': '4186',
+        'reaction_temp': '30',
+        'vol_rate': '10',
+        'x_data': '0 20 40 60 80 100',
+        'temp_data': '30 38 45 49 51 52',
+    }
+    
+    return render(request, 'index.html', {'default_data': default_data})
